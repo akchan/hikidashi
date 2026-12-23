@@ -16,8 +16,12 @@ export type Config = {
 	/** サーバーの URL ごとのログイン情報 */
 	credentials?: Record<string, Credentials>;
 };
+/** 手元の hikidashi serve につなぐための情報 */
+export type Local = { token?: string; port?: number };
 /** 「サーバーの URL」→「ファイルの絶対パス」→ 最後に見た版 */
 export type Seen = Record<string, Record<string, { id: string; version: number }>>;
+
+type StoreName = "config" | "seen" | "local";
 
 const LOCK_WAIT = 30_000;
 const LOCK_STALE = 60_000;
@@ -26,10 +30,15 @@ export const configDir = (): string =>
 	process.env["HIKIDASHI_CONFIG_DIR"] ??
 	join(process.env["XDG_CONFIG_HOME"] ?? join(homedir(), ".config"), "hikidashi");
 
+/** hikidashi serve のデータを置くフォルダ */
+export const dataDir = (): string =>
+	process.env["HIKIDASHI_DATA_DIR"] ??
+	join(process.env["XDG_DATA_HOME"] ?? join(homedir(), ".local/share"), "hikidashi");
+
 const hasCode = (error: unknown, code: string): boolean =>
 	error instanceof Error && "code" in error && error.code === code;
 
-export async function readStore<T extends object>(name: "config" | "seen"): Promise<Partial<T>> {
+export async function readStore<T extends object>(name: StoreName): Promise<Partial<T>> {
 	try {
 		return JSON.parse(await readFile(join(configDir(), `${name}.json`), "utf8")) as Partial<T>;
 	} catch (error) {
@@ -53,7 +62,7 @@ async function writeStore(name: string, value: object): Promise<void> {
 }
 
 /** 他の hikidashi が同時に書き換えないようにして実行する */
-export async function withLock<T>(name: "config" | "seen", run: () => Promise<T>): Promise<T> {
+export async function withLock<T>(name: StoreName, run: () => Promise<T>): Promise<T> {
 	const lock = join(configDir(), `${name}.lock`);
 	await mkdir(dirname(lock), { recursive: true, mode: 0o700 });
 	await chmod(dirname(lock), 0o700);
@@ -83,7 +92,7 @@ export async function withLock<T>(name: "config" | "seen", run: () => Promise<T>
 
 /** ロックを取った状態で呼ぶこと */
 export async function updateStore<T extends object>(
-	name: "config" | "seen",
+	name: StoreName,
 	change: (current: Partial<T>) => Partial<T>,
 ): Promise<void> {
 	await writeStore(name, change(await readStore<T>(name)));

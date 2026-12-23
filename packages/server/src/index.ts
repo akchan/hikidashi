@@ -1,4 +1,4 @@
-import { app } from "./app.ts";
+import { app } from "./cloudflare.ts";
 
 export { Workspace } from "./workspace.ts";
 

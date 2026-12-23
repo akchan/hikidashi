@@ -28,6 +28,7 @@ import {
 	type Version,
 } from "@hikidashi/core";
 import { accessToken, isLocal } from "./oauth.ts";
+import { localToken } from "./serve.ts";
 
 export class Api {
 	readonly url: string;
@@ -121,7 +122,7 @@ export class Api {
 	}
 
 	async #headers(init?: HeadersInit, rejected?: string): Promise<Headers> {
-		const token = await accessToken(this.url, rejected);
+		const token = (await accessToken(this.url, rejected)) ?? (await localToken(this.url));
 		if (token === undefined && !isLocal(this.url)) {
 			throw new Error(`ログインしていません。hikidashi login ${this.url} を実行してください`);
 		}

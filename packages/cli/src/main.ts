@@ -10,6 +10,7 @@ import { serveMcp } from "./mcp.ts";
 import { isLocal, login, normalizeUrl } from "./oauth.ts";
 import { exportHistory, pull } from "./pull.ts";
 import { ConflictError, push } from "./push.ts";
+import { DEFAULT_PORT, parseRetention, runServe } from "./serve.ts";
 import { describeStatus } from "./status.ts";
 import { readStore, updateStore, withLock, type Config, type Seen } from "./store.ts";
 import { describeEvent, watch } from "./watch.ts";
@@ -23,6 +24,7 @@ const USAGE = `使い方：
   hikidashi watch [文書]     新しいコメントや判断を1行ずつ出し続ける
   hikidashi export <文書>    版・コメント・提案をすべて JSON に書き出す
   hikidashi mcp              標準入出力の MCP サーバーとして動く
+  hikidashi serve            Cloudflare を使わず、手元でサーバーを動かす
 
 <文書> には、ID、URL、push したファイルのパスのどれかを指定する。
 
@@ -35,6 +37,10 @@ const USAGE = `使い方：
   --once             watch：1件出したら終わる
   --root <フォルダ>  mcp：送ってよいファイルのあるフォルダ。複数指定できる。省略すると今のフォルダ
   --json             結果を JSON で出す
+  --port <番号>      serve：待ち受けるポート。省略すると${DEFAULT_PORT}
+  --retention <日数> serve：最後の更新から何日で文書を消すか。off なら消さない。
+                     次からは省略しても同じ設定になる（最初は60日）
+  --reset-auth       serve：ブラウザのログインと CLI のトークンをすべて無効にして、作り直す
 
 環境変数 HIKIDASHI_URL で、送り先の URL を一時的に変えられる。`;
 
@@ -80,6 +86,9 @@ async function main(args: string[]): Promise<void> {
 			once: { type: "boolean", default: false },
 			root: { type: "string", multiple: true },
 			json: { type: "boolean", default: false },
+			port: { type: "string" },
+			retention: { type: "string" },
+			"reset-auth": { type: "boolean", default: false },
 			help: { type: "boolean", short: "h", default: false },
 		},
 	});
@@ -105,6 +114,19 @@ async function main(args: string[]): Promise<void> {
 		out(`ログインしました：${url}`);
 		return;
 	}
+	if (command === "serve") {
+		if (target) throw new UsageError("引数が多すぎます");
+		const port = Number(values.port ?? DEFAULT_PORT);
+		if (!(Number.isInteger(port) && port > 0 && port < 65536)) {
+			throw new UsageError("--port には1から65535の番号を指定してください");
+		}
+		const retentionDays = values.retention === undefined ? undefined : parseRetention(values.retention);
+		if (values.retention !== undefined && retentionDays === undefined) {
+			throw new UsageError("--retention には1以上の日数か off を指定してください");
+		}
+		if (!(await runServe({ port, retentionDays, resetAuth: values["reset-auth"] }, out))) process.exitCode = 1;
+		return;
+	}
 	if (command === "push") {
 		if (!target) throw new UsageError("ファイルを指定してください");
 		const base = values.base === undefined ? undefined : Number(values.base);
@@ -128,8 +150,8 @@ async function main(args: string[]): Promise<void> {
 			return;
 		}
 		for (const d of documents) {
-			const left = Math.ceil((d.expiresAt - Date.now()) / DAY);
-			const expiry = left <= 7 ? `\t${new Date(d.expiresAt).toLocaleDateString("ja-JP")}に自動削除` : "";
+			const isExpiring = d.expiresAt !== null && Math.ceil((d.expiresAt - Date.now()) / DAY) <= 7;
+			const expiry = isExpiring ? `\t${new Date(d.expiresAt ?? 0).toLocaleDateString("ja-JP")}に自動削除` : "";
 			const counts = `提案${d.pendingProposals}\tコメント${d.openComments}`;
 			out(`${d.id}\t版${d.latestVersion}\t${counts}\t${d.title}\t${d.sourceHost}:${d.sourcePath}${expiry}`);
 		}

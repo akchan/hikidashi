@@ -1,0 +1,20 @@
+import { exports } from "cloudflare:workers";
+import { createApp } from "./app.ts";
+import { authenticate } from "./auth.ts";
+
+export const app = createApp<Env>((env) => {
+	// 自分だけの道具なので、保存先は1つだけ
+	const workspace = exports.Workspace.getByName("default");
+	return {
+		workspace,
+		authenticate: (request) =>
+			authenticate(request, {
+				teamDomain: env.ACCESS_TEAM_DOMAIN,
+				audience: env.ACCESS_AUD,
+				localDev: env.LOCAL_DEV === "1",
+			}),
+		assets: (request) => env.ASSETS.fetch(request),
+		connect: (request) => workspace.fetch(request),
+		isDev: env.LOCAL_DEV === "1",
+	};
+});

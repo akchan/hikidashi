@@ -21,6 +21,11 @@ export default defineConfig({
 		ignorePatterns: [".cloudflare/**", "dist/**"],
 		options: { typeAware: true, typeCheck: true },
 		// node:test の test は、待たなくても実行される
-		overrides: [{ files: ["e2e/**"], rules: { "typescript/no-floating-promises": "off" } }],
+		overrides: [
+			{
+				files: ["e2e/**", "local/**/*.test.ts"],
+				rules: { "typescript/no-floating-promises": "off" },
+			},
+		],
 	},
 });

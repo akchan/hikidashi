@@ -1,5 +1,6 @@
 // 画面、CLI、サーバーを実際に動かして、レビューの流れを通しで試す。
 // 普段の文書には触れないように、一時フォルダのデータで別のサーバーを起動する。
+// E2E_TARGET=local なら、cf dev の代わりに hikidashi serve で試す（先に build:local が要る）。
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import assert from "node:assert/strict";
@@ -12,16 +13,26 @@ import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { DocumentDetail } from "@hikidashi/core";
-import { chromium, type Browser, type Frame, type Page } from "playwright-core";
+import {
+	chromium,
+	type Browser,
+	type BrowserContext,
+	type Frame,
+	type Page,
+} from "playwright-core";
 
 /** 組に分けて同時に動かすときは、組ごとに変える */
 const PORT = Number(process.env["E2E_PORT"] ?? 5187);
-const URL_ = `http://localhost:${PORT}`;
+const IS_LOCAL = process.env["E2E_TARGET"] === "local";
+const URL_ = `http://${IS_LOCAL ? "127.0.0.1" : "localhost"}:${PORT}`;
 const SERVER = join(import.meta.dirname, "..");
 const CLI = join(SERVER, "../cli/src/main.ts");
 let root = "";
 let server: ChildProcess;
 let browser: Browser;
+/** serve のときの、ブラウザの Cookie と CLI のトークン。cf dev では空のまま */
+let cookies: Awaited<ReturnType<BrowserContext["cookies"]>> = [];
+let cliHeaders: Record<string, string> = {};
 
 /** 入っている Chromium の版が playwright-core の期待と違っても使えるようにする */
 function browserPath(): string {
@@ -39,6 +50,7 @@ function browserPath(): string {
 const env = (): NodeJS.ProcessEnv => ({
 	...process.env,
 	HIKIDASHI_CONFIG_DIR: join(root, "config"),
+	HIKIDASHI_DATA_DIR: join(root, "data"),
 	HIKIDASHI_URL: URL_,
 	HIKIDASHI_ACTOR: "claude-code",
 });
@@ -51,12 +63,14 @@ async function cli(...args: string[]): Promise<{ code: number; out: string; err:
 		return { code: e.code, out: e.stdout, err: e.stderr };
 	}
 }
+const browserHeaders = (): Record<string, string> =>
+	cookies.length === 0 ? {} : { Cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; ") };
 const api = async (path: string, body?: unknown, actor: string | null = "claude-code@server1") => {
 	const response = await fetch(URL_ + path, {
 		method: body === undefined ? "GET" : "POST",
 		headers: {
 			"Content-Type": "application/json",
-			...(actor === null ? {} : { "X-Hikidashi-Actor": actor }),
+			...(actor === null ? browserHeaders() : { "X-Hikidashi-Actor": actor, ...cliHeaders }),
 		},
 		...(body === undefined ? {} : { body: JSON.stringify(body) }),
 	});
@@ -80,7 +94,10 @@ async function create(
 	return { file, ...(JSON.parse(pushed.out) as { id: string; url: string }) };
 }
 async function open(url: string): Promise<Page> {
-	const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
+	const page = await browser.newPage({
+		viewport: { width: 1400, height: 800 },
+		storageState: { cookies, origins: [] },
+	});
 	page.setDefaultTimeout(8000);
 	await page.goto(url);
 	await page.locator("iframe, .cm-content").first().waitFor();
@@ -177,8 +194,7 @@ const selectText = (frame: Frame, text: string) =>
 		throw new Error("文章がありません");
 	}, text);
 
-before(async () => {
-	root = await mkdtemp(join(tmpdir(), "hikidashi-e2e-"));
+async function startDev(): Promise<string> {
 	server = spawn("npx", ["vp", "dev", "--port", String(PORT), "--strictPort", "--bypass-lock"], {
 		cwd: SERVER,
 		env: { ...process.env, HIKIDASHI_DEV_DIR: join(root, "dev") },
@@ -193,11 +209,39 @@ before(async () => {
 			),
 		"サーバーの起動",
 	);
+	return URL_;
+}
+/** hikidashi serve を起動し、端末に出たログイン用の URL を返す */
+async function startLocal(): Promise<string> {
+	const child = spawn("node", [CLI, "serve", "--port", String(PORT)], {
+		env: env(),
+		stdio: ["ignore", "pipe", "inherit"],
+		detached: true,
+	});
+	server = child;
+	let output = "";
+	child.stdout.on("data", (data) => (output += String(data)));
+	const url = await until(
+		async () => /http\S+\/login\?code=\S+/.exec(output)?.[0],
+		"サーバーの起動",
+	);
+	const { token } = JSON.parse(await readFile(join(root, "config/local.json"), "utf8")) as {
+		token: string;
+	};
+	cliHeaders = { Authorization: `Bearer ${token}` };
+	return url;
+}
+
+before(async () => {
+	root = await mkdtemp(join(tmpdir(), "hikidashi-e2e-"));
+	const start = IS_LOCAL ? startLocal : startDev;
+	const url = await start();
 	browser = await chromium.launch({ executablePath: browserPath() });
 	// 依存の準備で起きる最初の読み込み直しを、ここで済ませる
 	const page = await browser.newPage();
-	await page.goto(URL_);
+	await page.goto(url);
 	await page.getByText("まだ文書がありません").waitFor();
+	cookies = await page.context().cookies();
 	await page.close();
 });
 after(async () => {
@@ -424,7 +468,7 @@ describe("レビュー", { concurrency: 5 }, () => {
 		};
 		const response = await fetch(`${URL_}/api/documents/${id}/edits`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json" },
+			headers: { "Content-Type": "application/json", ...browserHeaders() },
 			body: JSON.stringify({ edits: [{ before: "古い文。", after: "人が直した文。" }] }),
 		});
 		assert.equal(response.status, 200);
@@ -954,7 +998,10 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.getByRole("button", { name: "削除", exact: true }).click();
 		await page.getByRole("button", { name: "削除する" }).click();
 		await page.waitForURL(`${URL_}/`);
-		assert.equal((await fetch(`${URL_}/api/documents/${id}`)).status, 404);
+		assert.equal(
+			(await fetch(`${URL_}/api/documents/${id}`, { headers: browserHeaders() })).status,
+			404,
+		);
 		await page.close();
 	});
 
@@ -1300,7 +1347,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		const client = new Client({ name: "codex", version: "1" });
 		await client.connect(
 			new StreamableHTTPClientTransport(new URL(`${URL_}/mcp`), {
-				requestInit: { headers: { "X-Hikidashi-Actor": "codex@server9" } },
+				requestInit: { headers: { "X-Hikidashi-Actor": "codex@server9", ...cliHeaders } },
 			}),
 		);
 		const propose = async (args: Record<string, unknown>) => {

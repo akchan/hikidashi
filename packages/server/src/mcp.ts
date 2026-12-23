@@ -3,8 +3,8 @@ import { htmlTitle } from "@hikidashi/core/html";
 import { markdownTitle } from "@hikidashi/core/markdown";
 import { createMcpServer, type Backend, type ContentTools } from "@hikidashi/core/mcp";
 import type { McpServer } from "@modelcontextprotocol/server";
-import { exports } from "cloudflare:workers";
-import type { Result } from "./workspace.ts";
+import type { Workspace } from "./app.ts";
+import type { Result } from "./documents.ts";
 
 function unwrap<T>(result: Result<T>): T {
 	if (!result.ok) throw new Error(result.error);
@@ -15,9 +15,8 @@ function required<T>(value: T | null, message: string): T {
 	return value;
 }
 
-/** Worker の /mcp。手元のファイルは読めないので、本文を直接受け取る */
-export function mcpServer(me: Me, origin: string): McpServer {
-	const workspace = exports.Workspace.getByName("default");
+/** サーバーの /mcp。手元のファイルは読めないので、本文を直接受け取る */
+export function mcpServer(workspace: Workspace, me: Me, origin: string): McpServer {
 	const backend: Backend = {
 		list: async () => workspace.list(),
 		detail: async (id) => required(await workspace.detail(id), "文書がありません"),

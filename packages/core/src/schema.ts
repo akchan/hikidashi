@@ -122,7 +122,8 @@ export const documentSchema = z.object({
 	latestVersion: z.number(),
 	createdAt: z.number(),
 	updatedAt: z.number(),
-	expiresAt: z.number(),
+	/** 自動削除する時刻。削除しない設定なら null */
+	expiresAt: z.number().nullable(),
 	archived: z.boolean(),
 	pendingProposals: z.number(),
 	openComments: z.number(),

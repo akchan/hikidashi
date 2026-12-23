@@ -8,6 +8,7 @@
 	],
 	"scripts": {
 		"dev": "npm run dev -w @hikidashi/server",
+		"build:local": "npm run build:local -w @hikidashi/server",
 		"check": "npm run sbom:check && npm run check -w @hikidashi/server && tsc -p packages/core && tsc -p packages/cli && tsc -p packages/server/ui && tsc -p scripts",
 		"sbom": "node scripts/sbom.ts",
 		"sbom:check": "node scripts/sbom.ts --check",

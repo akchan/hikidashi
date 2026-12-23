@@ -1,6 +1,6 @@
 # hikidashi 設計メモ
 
-最終更新：2026-12-23（9章の段階1〜4をローカルで実装。本体は未デプロイ）
+最終更新：2026-12-23（9章の段階1〜4と、手元で動かす`serve`を実装。本体は未デプロイ）
 
 リモートサーバーのAIが作ったHTMLやMarkdownを、コマンド1つで手元のブラウザに出し、コメントと書き換えでレビューするためのツール。
 名前は「引き出し」から。AIが資料を入れ、自分が引き出して見る。
@@ -25,7 +25,7 @@
 - MarkdownとHTMLの両方を扱う。
 - 画面の左にタブを置き、複数の文書を切り替える。画面のイメージはredlineに近いもの。
 - AIは、CLIかMCPで修正状況とコメントを確認できる。
-- Cloudflare Workersで動かす。AccessとManaged OAuthで保護する。
+- Cloudflare Workersで動かす。AccessとManaged OAuthで保護する。Cloudflareを使わずに、手元のNode.jsだけでも動かせるようにする（`hikidashi serve`）。
 - WorkerもCLI（`hikidashi mcp`を含む）もTypeScriptで書く。CLIはNode.js 24以降で動かし、使うサーバーにはNode.jsを用意する。
 - 開発、デプロイ、Cloudflareの設定には、公式CLIの`cf`を使う。`wrangler`は使わない。Workerの設定は`cloudflare.config.ts`に書く。
 - 画面はReact、TanStack Query、daisyUI、WorkerのルーティングはHonoで作る。
@@ -58,8 +58,26 @@ MCPに直接つなぐAI ─(Managed OAuth)─┘
 - `hikidashi mcp`は手元で動くMCPサーバーで、Workersへ中継する。Workers上のMCPサーバーからは手元のファイルを読めないため、画像やファイル一式を送るにはこれが要る。
 - CLIを入れられない環境では、Workersの`/mcp`に直接つなぐ。新しいドキュメントを作る、本文を読む、提案する、コメントする操作が中心になる。
 - ブラウザの更新と`watch`にはWebSocketを使う。待機中のDurable Objectは休止でき、費用を抑えられる。
-- ローカルで試すときも、`cf dev`で同じWorkerを動かす。このときだけ、`localhost`へのアクセスをログインなしで通す。
-- コードは`packages/core`（型、HTMLとMarkdownの処理）、`packages/server`（Workerと画面）、`packages/cli`に分ける。
+- 開発中に試すときも、`cf dev`で同じWorkerを動かす。このときだけ、`localhost`へのアクセスをログインなしで通す。
+- コードは`packages/core`（型、HTMLとMarkdownの処理）、`packages/server`（サーバーと画面）、`packages/cli`に分ける。
+
+### 手元で動かす【決定】
+
+`hikidashi serve`は、同じサーバーと画面をNode.jsだけで動かす。文書の処理（`packages/server/src/documents.ts`）とAPI（`app.ts`）は共通で、次のところだけを差し替える。手元用のコードは`packages/server/local/`に置く。
+
+| 対象 | Cloudflare | 手元 |
+|---|---|---|
+| 文書の保存 | Durable ObjectのSQLite | `node:sqlite` |
+| 自動削除 | アラーム | 起動時と1時間ごとに期限を調べる |
+| 更新の知らせ | Durable ObjectのWebSocket | `ws` |
+| 画面の配信 | 静的アセット | `npm run build:local`で作ったファイル |
+| 認証 | Access | Cookieとトークン（8章） |
+
+- `127.0.0.1`だけで待ち受ける。ポートの初期値は4177。URLには`localhost`を使わない。`localhost`は`[::1]`につながることがあり、そこで別のサーバーが同じポートを使っていても起動時に気付けないため。
+- データは`~/.local/share/hikidashi/documents.db`に置く。環境変数`HIKIDASHI_DATA_DIR`でフォルダを変えられる。動いている間はデータベースを占有し、同じデータで2つは起動できない。
+- 送り先は`login <URL>`か`HIKIDASHI_URL`で切り替える。Cloudflare側の文書とは別に管理し、同期はしない。
+- Durable Objectのような復元機能はない。
+- 文書の処理のテストは、Workerの環境と`node:sqlite`の両方で動かす。ブラウザのテストは`npm run e2e:local -w @hikidashi/server`で`serve`を相手に動かせる（先に`npm run build:local`が要る）。
 
 ### CLI
 
@@ -73,6 +91,7 @@ MCPに直接つなぐAI ─(Managed OAuth)─┘
 | `watch` | 新しいコメントや判断を1行ずつ出力する |
 | `export <doc>` | 版、コメント、提案をすべてJSONに書き出す |
 | `mcp` | 標準入出力のMCPサーバーとして動く |
+| `serve` | Cloudflareを使わず、手元でサーバーを動かす |
 
 ### MCPのツール
 
@@ -128,6 +147,7 @@ MCPに直接つなぐAI ─(Managed OAuth)─┘
 ### 自動削除
 
 - サーバー側の文書は、最後の更新から60日で自動的に削除する。例外にする印は設けない。【決定】
+- `serve`では、`--retention <日数>`で日数を変え、`--retention off`で自動削除をやめられる。初期値は60日。設定はデータと一緒に保存し、次の起動でも引き継ぐ。日数を短くしてすぐ消える文書があるときは、件数を示して確認する。【決定】
 - 更新とは、`push`、書き換え、提案、承認・拒否、コメントのこと。閲覧だけでは延びない。
 - 版、提案、判断、コメントもまとめて削除する。画像とCSSは、他の文書が使っていなければ削除する。
 - 手元のファイルには触れない。削除後に同じパスから`push`すると、新しい文書として扱い、URLも変わる。
@@ -242,7 +262,17 @@ MCPに直接つなぐAI ─(Managed OAuth)─┘
 - AIが自分のブラウザを操作した場合は区別できない。厳密な境界が必要になった場合は、Accessアプリを2つに分けて`aud`で分離する。
 - 厳密に区別したいサーバーにはService Tokenを使う。
 - 共用サーバーでは、管理者に保存済みのトークンを読まれる可能性がある。
-- 本文と履歴はCloudflareに保存される。患者情報や未発表の原稿は、所属先の規定で置けるかを先に確認する。
+- Cloudflareで動かす場合、本文と履歴はCloudflareに保存される。患者情報や未発表の原稿は、所属先の規定で置けるかを先に確認する。
+
+### 手元で動かすとき
+
+- ブラウザは、`serve`の端末に出るログイン用のURLを開いてCookieを受け取る。URLは10分以内に1回だけ使える。端末でEnterキーを押すと、新しいURLを出す。ログインは、90日使わなければ切れる。
+- CLIと`hikidashi mcp`は、`serve`が`~/.config/hikidashi/local.json`に保存したトークンを使う。最後に`serve`が待ち受けたアドレス（`http://127.0.0.1:<ポート>`）以外には送らない。トークンの付いたリクエストは、識別名を外してもブラウザとはみなさない。
+- CLIには、ログイン用のURLを出すコマンドを設けない。AIがブラウザとしてログインできてしまうため。
+- Cookieは、同じ`127.0.0.1`の別のポートで動くサーバーにも送られる（`localhost`で開いた開発用サーバーには送られない）。名前が重ならないように、サーバーごとのIDを入れる。別のポートのページからの書き込みは、Originで拒否する。信用できないサーバーを`127.0.0.1`のURLで開くと、Cookieを読まれる。
+- `--reset-auth`で、ブラウザのログインとトークンをすべて無効にする。
+- 同じOSのユーザーで動くAIが、データベースを書き換えたり、`serve`を起動し直してURLを読んだりすることは防げない。`serve`は自分の端末で起動する。
+- 共用サーバーでは使わない。`serve`が止まっている間に、他の利用者が同じポートで待ち受けると、CLIがトークンを送ってしまう。
 
 ## 9. 作る順番【案】
 
@@ -253,6 +283,8 @@ MCPに直接つなぐAI ─(Managed OAuth)─┘
 4. `watch`とAIへの通知、`pull`、画像の差し替え提案、履歴の書き出し
 
 段階1〜4は2026-12-23にローカルで動いた。ブラウザでの操作は、headlessのChromeを使うテスト（`packages/server/e2e/`）で確認している。本番用のビルドも、手元で作った鍵を使う偽のAccessを挟んで動かした。Cloudflareへのデプロイと、本物のAccessを通した操作は試していない。
+
+手元で動かす`serve`は、Node.js 24と26で、同じブラウザのテストがすべて通った（macOSだけで確認）。
 
 1まで作れば、ダウンロードやリモート接続で開く手間はなくなる。
 

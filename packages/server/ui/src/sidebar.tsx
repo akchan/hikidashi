@@ -170,7 +170,7 @@ function DocumentTab({
 }
 
 function Expiry({ document }: { document: DocumentSummary }) {
-	if (document.expiresAt - Date.now() > WARN_BEFORE) return null;
+	if (document.expiresAt === null || document.expiresAt - Date.now() > WARN_BEFORE) return null;
 	return (
 		<span className="mt-1 ml-3 inline-block rounded-selector bg-warning px-1.5 py-0.5 text-xs text-warning-content">
 			{dateOnly.format(document.expiresAt)}に自動削除

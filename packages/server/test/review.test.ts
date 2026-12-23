@@ -5,26 +5,20 @@ import {
 	type DocumentStatus,
 	type Proposal,
 } from "@hikidashi/core";
-import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
-import { app } from "../src/app.ts";
+import { request } from "./target.ts";
 
-const local = { ...env, LOCAL_DEV: "1" } as Env;
 const AI = "claude-code@server1";
 /** actor が null ならブラウザからの操作 */
 const call = (method: string, path: string, body?: unknown, actor: string | null = null) =>
-	app.request(
-		`http://localhost${path}`,
-		{
-			method,
-			headers: {
-				...(actor === null ? {} : { "X-Hikidashi-Actor": actor }),
-				...(body === undefined ? {} : { "Content-Type": "application/json" }),
-			},
-			...(body === undefined ? {} : { body: JSON.stringify(body) }),
+	request(`${path}`, {
+		method,
+		headers: {
+			...(actor === null ? {} : { "X-Hikidashi-Actor": actor }),
+			...(body === undefined ? {} : { "Content-Type": "application/json" }),
 		},
-		local,
-	);
+		...(body === undefined ? {} : { body: JSON.stringify(body) }),
+	});
 const CONTENT = "<p>一つ目の文。</p><p>二つ目の文。</p>";
 const create = async (content = CONTENT) => {
 	const sourcePath = `/tmp/${crypto.randomUUID()}.html`;
@@ -106,7 +100,7 @@ describe("提案", () => {
 		const upload = async (text: string) => {
 			const data = new TextEncoder().encode(text + crypto.randomUUID());
 			const hash = await sha256(data);
-			await app.request(`http://localhost/api/blobs/${hash}`, { method: "PUT", body: data }, local);
+			await request(`/api/blobs/${hash}`, { method: "PUT", body: data });
 			return { ref: "a.png", hash, type: "image/png" };
 		};
 		const [before, after] = [await upload("前"), await upload("後")];
@@ -216,20 +210,16 @@ it("取りこぼした知らせを、番号の続きから読める", async () =
 it("/mcp は識別名のないリクエストを拒否し、付いていれば道具を返す", async () => {
 	const message = { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} };
 	expect((await call("POST", "/mcp", message)).status).toBe(400);
-	const response = await app.request(
-		"http://localhost/mcp",
-		{
-			method: "POST",
-			headers: {
-				"X-Hikidashi-Actor": AI,
-				"Content-Type": "application/json",
-				Accept: "application/json, text/event-stream",
-				"MCP-Protocol-Version": "2025-06-18",
-			},
-			body: JSON.stringify(message),
+	const response = await request("/mcp", {
+		method: "POST",
+		headers: {
+			"X-Hikidashi-Actor": AI,
+			"Content-Type": "application/json",
+			Accept: "application/json, text/event-stream",
+			"MCP-Protocol-Version": "2025-06-18",
 		},
-		local,
-	);
+		body: JSON.stringify(message),
+	});
 	const text = await response.text();
 	expect(response.status).toBe(200);
 	for (const name of ["propose_edits", "push_document", "get_status"]) expect(text).toContain(name);

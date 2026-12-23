@@ -50,6 +50,7 @@ const PURPOSES: Record<string, string> = {
 	"@codemirror/language-data": "コードの色分け：言語の一覧と、言語ごとの読み込み",
 	"@codemirror/state": "Markdown のエディタ：本文と変更の管理",
 	"@codemirror/view": "Markdown のエディタ：表示",
+	"@hono/node-server": "手元で動かすサーバー（serve）：HTTP",
 	"@hono/zod-validator": "API の入力の検証",
 	"@lezer/common": "構文木の型",
 	"@lezer/highlight": "コードの色分け：構文と色の対応",
@@ -61,6 +62,7 @@ const PURPOSES: Record<string, string> = {
 	"@types/node": "型",
 	"@types/react": "型",
 	"@types/react-dom": "型",
+	"@types/ws": "型",
 	"@vitejs/plugin-react": "React のビルド",
 	cf: "Cloudflare の CLI",
 	daisyui: "画面の部品の CSS",
@@ -84,6 +86,7 @@ const PURPOSES: Record<string, string> = {
 	vite: "ビルド",
 	"vite-plus": "ビルド、整形、静的検査",
 	vitest: "テスト",
+	ws: "手元で動かすサーバー（serve）：更新を知らせる WebSocket",
 	zod: "データの形の検証",
 };
 

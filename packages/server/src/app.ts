@@ -11,19 +11,38 @@ import {
 	sha256,
 	type Me,
 } from "@hikidashi/core";
-import { exports } from "cloudflare:workers";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { zValidator } from "@hono/zod-validator";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
 import { z } from "zod";
-import { authenticate } from "./auth.ts";
+import type { AuthResult } from "./auth.ts";
 import { frameResponse } from "./frame.ts";
 import { mcpServer } from "./mcp.ts";
-import type { Result } from "./workspace.ts";
+import type { Documents, Result } from "./documents.ts";
 
-type AppEnv = { Bindings: Env; Variables: { me: Me } };
+/** Durable Object を通しても、直接呼んでも同じに見えるようにした、文書の操作 */
+export type Workspace = {
+	[K in Exclude<keyof Documents, "expire" | "history">]: (
+		...args: Parameters<Documents[K]>
+	) => ReturnType<Documents[K]> | Promise<Awaited<ReturnType<Documents[K]>>>;
+};
+/** 動かす環境（Cloudflare か手元の Node.js）で違うところ */
+export type Platform = {
+	workspace: Workspace;
+	authenticate(request: Request): Promise<AuthResult>;
+	/** 画面のファイルを返す */
+	assets(request: Request): Promise<Response>;
+	/** 更新を知らせる WebSocket につなぐ */
+	connect(request: Request): Response | Promise<Response>;
+	/** 開発サーバーか。画面の制限を緩める */
+	isDev: boolean;
+};
+type AppEnv = {
+	Bindings: object;
+	Variables: { me: Me; platform: Platform; workspace: Workspace };
+};
 
 const PAGE_CSP = [
 	"default-src 'self'",
@@ -37,8 +56,6 @@ const PAGE_CSP = [
 // cf dev では Vite が画面にスクリプトを差し込むので、枠に関する制限だけを付ける
 const PAGE_CSP_DEV = "frame-src 'self'; frame-ancestors 'none'";
 
-// 自分だけの道具なので、保存先は1つだけ
-const workspace = () => exports.Workspace.getByName("default");
 const tooLarge = { error: "1件の上限（7.5MB）を超えています" };
 
 const noDocument = { error: "文書がありません" };
@@ -66,223 +83,243 @@ const browserOnly = createMiddleware<AppEnv>(async (c, next) => {
 	return next();
 });
 
-export const app = new Hono<AppEnv>();
+export function createApp<E extends object>(platformOf: (env: E) => Platform): Hono<AppEnv> {
+	const app = new Hono<AppEnv>();
 
-app.use(async (c, next) => {
-	const auth = await authenticate(c.req.raw, {
-		teamDomain: c.env.ACCESS_TEAM_DOMAIN,
-		audience: c.env.ACCESS_AUD,
-		localDev: c.env.LOCAL_DEV === "1",
-	});
-	if (!auth.ok) return c.json({ error: auth.error }, auth.status);
-	c.set("me", auth.me);
-	// 他のサイトや隔離した枠から、ログイン済みのブラウザを使って操作されるのを防ぐ
-	const origin = c.req.header("Origin");
-	const isWrite =
-		!["GET", "HEAD"].includes(c.req.method) || c.req.header("Upgrade") === "websocket";
-	if (isWrite && origin !== undefined && origin !== new URL(c.req.url).origin) {
-		return c.json({ error: "別のサイトからの操作は受け付けません" }, 403);
-	}
-	return next();
-});
-
-app.get("/api/me", (c) => c.json(c.get("me")));
-
-app.get("/api/documents", async (c) => c.json({ documents: await workspace().list() }));
-
-app.get("/api/documents/:id", async (c) => {
-	const detail = await workspace().detail(c.req.param("id"));
-	return detail ? c.json(detail) : c.json(noDocument, 404);
-});
-
-app.get("/api/documents/:id/status", async (c) => {
-	const status = await workspace().status(c.req.param("id"));
-	return status ? c.json(status) : c.json(noDocument, 404);
-});
-
-app.get(
-	"/api/documents/:id/versions/:version",
-	zValidator(
-		"param",
-		z.object({ id: z.string(), version: z.coerce.number().int().positive() }),
-		onInvalid,
-	),
-	async (c) => {
-		const { id, version } = c.req.valid("param");
-		const found = await workspace().version(id, version);
-		return found ? c.json(found) : c.json({ error: "版がありません" }, 404);
-	},
-);
-
-app.post(
-	"/api/documents/:id/comments",
-	zValidator("json", newCommentSchema, onInvalid),
-	async (c) =>
-		send(c, await workspace().comment(c.req.param("id"), c.req.valid("json"), c.get("me"))),
-);
-app.post("/api/comments/:id/replies", zValidator("json", newReplySchema, onInvalid), async (c) =>
-	send(c, await workspace().reply(c.req.param("id"), c.req.valid("json").body, c.get("me"))),
-);
-app.post(
-	"/api/documents/:id/proposals",
-	zValidator("json", newProposalSchema, onInvalid),
-	async (c) =>
-		send(c, await workspace().propose(c.req.param("id"), c.req.valid("json"), c.get("me"))),
-);
-
-// ここから下の操作は、ブラウザでログインした自分だけができる（DESIGN.md 8章）
-app.post(
-	"/api/proposals/:id/decision",
-	browserOnly,
-	zValidator("json", decisionSchema, onInvalid),
-	async (c) => {
-		const { decision } = c.req.valid("json");
-		return send(c, await workspace().decide(c.req.param("id"), decision, c.get("me")));
-	},
-);
-app.post(
-	"/api/documents/:id/edits",
-	browserOnly,
-	zValidator("json", saveEditsSchema, onInvalid),
-	async (c) =>
-		send(c, await workspace().saveEdits(c.req.param("id"), c.req.valid("json"), c.get("me"))),
-);
-app.post(
-	"/api/documents/:id/suggestions",
-	browserOnly,
-	zValidator("json", saveEditsSchema, onInvalid),
-	async (c) =>
-		send(c, await workspace().suggest(c.req.param("id"), c.req.valid("json"), c.get("me"))),
-);
-app.put(
-	"/api/comments/:id/resolved",
-	browserOnly,
-	zValidator("json", z.object({ resolved: z.boolean() }), onInvalid),
-	async (c) => {
-		const { resolved } = c.req.valid("json");
-		return send(c, await workspace().resolve(c.req.param("id"), resolved, c.get("me")));
-	},
-);
-app.post("/api/documents", browserOnly, async (c) =>
-	c.json(await workspace().create(c.get("me")), 201),
-);
-app.put(
-	"/api/documents/:id/archived",
-	browserOnly,
-	zValidator("json", z.object({ archived: z.boolean() }), onInvalid),
-	async (c) => {
-		const { archived } = c.req.valid("json");
-		return send(c, await workspace().archive(c.req.param("id"), archived, c.get("me")));
-	},
-);
-app.post("/api/documents/:id/read", browserOnly, async (c) => {
-	await workspace().markRead(c.req.param("id"));
-	return c.json(null);
-});
-app.delete("/api/documents/:id", browserOnly, async (c) =>
-	send(c, await workspace().remove(c.req.param("id"), c.get("me"))),
-);
-
-app.post(
-	"/api/push",
-	bodyLimit({ maxSize: MAX_ITEM_BYTES * 2, onError: (c) => c.json(tooLarge, 413) }),
-	zValidator("json", pushRequestSchema, onInvalid),
-	async (c) => {
-		const request = c.req.valid("json");
-		if (new TextEncoder().encode(request.content).byteLength > MAX_ITEM_BYTES)
-			return c.json(tooLarge, 413);
-		if (new Set(request.assets.map((a) => a.ref)).size !== request.assets.length) {
-			return c.json({ error: "同じ参照の画像が重複しています" }, 400);
+	app.use(async (c, next) => {
+		const platform = platformOf(c.env as E);
+		const auth = await platform.authenticate(c.req.raw);
+		if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+		c.set("me", auth.me);
+		c.set("platform", platform);
+		c.set("workspace", platform.workspace);
+		// 他のサイトや隔離した枠から、ログイン済みのブラウザを使って操作されるのを防ぐ
+		const origin = c.req.header("Origin");
+		const isWrite =
+			!["GET", "HEAD"].includes(c.req.method) || c.req.header("Upgrade") === "websocket";
+		if (isWrite && origin !== undefined && origin !== new URL(c.req.url).origin) {
+			return c.json({ error: "別のサイトからの操作は受け付けません" }, 403);
 		}
-		const pushed = await workspace().push(request, c.get("me"));
-		if (pushed.ok) return c.json(pushed.result, pushed.result.created ? 201 : 200);
-		if ("conflict" in pushed) return c.json(pushed.conflict, 409);
-		return c.json({ error: "送られていない画像があります", missing: pushed.missing }, 422);
-	},
-);
-
-app.post(
-	"/api/blobs/missing",
-	zValidator("json", z.object({ hashes: z.array(hashSchema).max(2000) }), onInvalid),
-	async (c) => c.json({ missing: await workspace().missingBlobs(c.req.valid("json").hashes) }),
-);
-
-app.put(
-	"/api/blobs/:hash",
-	bodyLimit({ maxSize: MAX_ITEM_BYTES, onError: (c) => c.json(tooLarge, 413) }),
-	zValidator("param", z.object({ hash: hashSchema }), onInvalid),
-	async (c) => {
-		const { hash } = c.req.valid("param");
-		const data = await c.req.arrayBuffer();
-		if ((await sha256(new Uint8Array(data))) !== hash)
-			return c.json({ error: "ハッシュが中身と一致しません" }, 400);
-		await workspace().putBlob(hash, data);
-		return c.body(null, 204);
-	},
-);
-
-app.get(
-	"/api/blobs/:hash",
-	zValidator("param", z.object({ hash: hashSchema }), onInvalid),
-	async (c) => {
-		const data = await workspace().blob(c.req.valid("param").hash);
-		if (!data) return c.json({ error: "画像がありません" }, 404);
-		// 直接開いてもスクリプトとして動かないように、種類は返さない
-		return c.body(data, 200, {
-			"Content-Type": "application/octet-stream",
-			"Content-Disposition": "attachment",
-			"X-Content-Type-Options": "nosniff",
-			"Cache-Control": "private, max-age=31536000, immutable",
-		});
-	},
-);
-
-app.get(
-	"/api/events/log",
-	zValidator(
-		"query",
-		z.object({ after: z.coerce.number().int().nonnegative().optional() }),
-		onInvalid,
-	),
-	async (c) => {
-		const { after } = c.req.valid("query");
-		if (after === undefined) return c.json({ events: [], last: await workspace().lastEvent() });
-		return c.json(await workspace().events(after));
-	},
-);
-
-app.all("/mcp", async (c) => {
-	const me = c.get("me");
-	if (me.kind === "browser") {
-		return c.json(
-			{ error: `${ACTOR_HEADER} ヘッダーに識別名（例：claude-code@server1）が必要です` },
-			400,
-		);
-	}
-	const { origin } = new URL(c.req.url);
-	return createMcpHandler(() => mcpServer(me, origin)).fetch(c.req.raw);
-});
-
-app.get("/api/events", (c) => workspace().fetch(c.req.raw));
-
-app.all("/api/*", (c) => c.json({ error: "この API はありません" }, 404));
-
-app.get("/frame", () => frameResponse());
-
-app.all("*", async (c) => {
-	const response = await c.env.ASSETS.fetch(c.req.raw);
-	const headers = new Headers(response.headers);
-	headers.set("Content-Security-Policy", c.env.LOCAL_DEV === "1" ? PAGE_CSP_DEV : PAGE_CSP);
-	headers.set("X-Content-Type-Options", "nosniff");
-	headers.set("Referrer-Policy", "no-referrer");
-	return new Response(response.body, {
-		status: response.status,
-		statusText: response.statusText,
-		headers,
+		return next();
 	});
-});
 
-app.onError((error, c) => {
-	console.error(error);
-	return c.json({ error: "サーバーでエラーが起きました" }, 500);
-});
+	app.get("/api/me", (c) => c.json(c.get("me")));
+
+	app.get("/api/documents", async (c) => c.json({ documents: await c.get("workspace").list() }));
+
+	app.get("/api/documents/:id", async (c) => {
+		const detail = await c.get("workspace").detail(c.req.param("id"));
+		return detail ? c.json(detail) : c.json(noDocument, 404);
+	});
+
+	app.get("/api/documents/:id/status", async (c) => {
+		const status = await c.get("workspace").status(c.req.param("id"));
+		return status ? c.json(status) : c.json(noDocument, 404);
+	});
+
+	app.get(
+		"/api/documents/:id/versions/:version",
+		zValidator(
+			"param",
+			z.object({ id: z.string(), version: z.coerce.number().int().positive() }),
+			onInvalid,
+		),
+		async (c) => {
+			const { id, version } = c.req.valid("param");
+			const found = await c.get("workspace").version(id, version);
+			return found ? c.json(found) : c.json({ error: "版がありません" }, 404);
+		},
+	);
+
+	app.post(
+		"/api/documents/:id/comments",
+		zValidator("json", newCommentSchema, onInvalid),
+		async (c) =>
+			send(
+				c,
+				await c.get("workspace").comment(c.req.param("id"), c.req.valid("json"), c.get("me")),
+			),
+	);
+	app.post("/api/comments/:id/replies", zValidator("json", newReplySchema, onInvalid), async (c) =>
+		send(
+			c,
+			await c.get("workspace").reply(c.req.param("id"), c.req.valid("json").body, c.get("me")),
+		),
+	);
+	app.post(
+		"/api/documents/:id/proposals",
+		zValidator("json", newProposalSchema, onInvalid),
+		async (c) =>
+			send(
+				c,
+				await c.get("workspace").propose(c.req.param("id"), c.req.valid("json"), c.get("me")),
+			),
+	);
+
+	// ここから下の操作は、ブラウザでログインした自分だけができる（DESIGN.md 8章）
+	app.post(
+		"/api/proposals/:id/decision",
+		browserOnly,
+		zValidator("json", decisionSchema, onInvalid),
+		async (c) => {
+			const { decision } = c.req.valid("json");
+			return send(c, await c.get("workspace").decide(c.req.param("id"), decision, c.get("me")));
+		},
+	);
+	app.post(
+		"/api/documents/:id/edits",
+		browserOnly,
+		zValidator("json", saveEditsSchema, onInvalid),
+		async (c) =>
+			send(
+				c,
+				await c.get("workspace").saveEdits(c.req.param("id"), c.req.valid("json"), c.get("me")),
+			),
+	);
+	app.post(
+		"/api/documents/:id/suggestions",
+		browserOnly,
+		zValidator("json", saveEditsSchema, onInvalid),
+		async (c) =>
+			send(
+				c,
+				await c.get("workspace").suggest(c.req.param("id"), c.req.valid("json"), c.get("me")),
+			),
+	);
+	app.put(
+		"/api/comments/:id/resolved",
+		browserOnly,
+		zValidator("json", z.object({ resolved: z.boolean() }), onInvalid),
+		async (c) => {
+			const { resolved } = c.req.valid("json");
+			return send(c, await c.get("workspace").resolve(c.req.param("id"), resolved, c.get("me")));
+		},
+	);
+	app.post("/api/documents", browserOnly, async (c) =>
+		c.json(await c.get("workspace").create(c.get("me")), 201),
+	);
+	app.put(
+		"/api/documents/:id/archived",
+		browserOnly,
+		zValidator("json", z.object({ archived: z.boolean() }), onInvalid),
+		async (c) => {
+			const { archived } = c.req.valid("json");
+			return send(c, await c.get("workspace").archive(c.req.param("id"), archived, c.get("me")));
+		},
+	);
+	app.post("/api/documents/:id/read", browserOnly, async (c) => {
+		await c.get("workspace").markRead(c.req.param("id"));
+		return c.json(null);
+	});
+	app.delete("/api/documents/:id", browserOnly, async (c) =>
+		send(c, await c.get("workspace").remove(c.req.param("id"), c.get("me"))),
+	);
+
+	app.post(
+		"/api/push",
+		bodyLimit({ maxSize: MAX_ITEM_BYTES * 2, onError: (c) => c.json(tooLarge, 413) }),
+		zValidator("json", pushRequestSchema, onInvalid),
+		async (c) => {
+			const request = c.req.valid("json");
+			if (new TextEncoder().encode(request.content).byteLength > MAX_ITEM_BYTES)
+				return c.json(tooLarge, 413);
+			if (new Set(request.assets.map((a) => a.ref)).size !== request.assets.length) {
+				return c.json({ error: "同じ参照の画像が重複しています" }, 400);
+			}
+			const pushed = await c.get("workspace").push(request, c.get("me"));
+			if (pushed.ok) return c.json(pushed.result, pushed.result.created ? 201 : 200);
+			if ("conflict" in pushed) return c.json(pushed.conflict, 409);
+			return c.json({ error: "送られていない画像があります", missing: pushed.missing }, 422);
+		},
+	);
+
+	app.post(
+		"/api/blobs/missing",
+		zValidator("json", z.object({ hashes: z.array(hashSchema).max(2000) }), onInvalid),
+		async (c) =>
+			c.json({ missing: await c.get("workspace").missingBlobs(c.req.valid("json").hashes) }),
+	);
+
+	app.put(
+		"/api/blobs/:hash",
+		bodyLimit({ maxSize: MAX_ITEM_BYTES, onError: (c) => c.json(tooLarge, 413) }),
+		zValidator("param", z.object({ hash: hashSchema }), onInvalid),
+		async (c) => {
+			const { hash } = c.req.valid("param");
+			const data = await c.req.arrayBuffer();
+			if ((await sha256(new Uint8Array(data))) !== hash)
+				return c.json({ error: "ハッシュが中身と一致しません" }, 400);
+			await c.get("workspace").putBlob(hash, data);
+			return c.body(null, 204);
+		},
+	);
+
+	app.get(
+		"/api/blobs/:hash",
+		zValidator("param", z.object({ hash: hashSchema }), onInvalid),
+		async (c) => {
+			const data = await c.get("workspace").blob(c.req.valid("param").hash);
+			if (!data) return c.json({ error: "画像がありません" }, 404);
+			// 直接開いてもスクリプトとして動かないように、種類は返さない
+			return c.body(data, 200, {
+				"Content-Type": "application/octet-stream",
+				"Content-Disposition": "attachment",
+				"X-Content-Type-Options": "nosniff",
+				"Cache-Control": "private, max-age=31536000, immutable",
+			});
+		},
+	);
+
+	app.get(
+		"/api/events/log",
+		zValidator(
+			"query",
+			z.object({ after: z.coerce.number().int().nonnegative().optional() }),
+			onInvalid,
+		),
+		async (c) => {
+			const { after } = c.req.valid("query");
+			if (after === undefined)
+				return c.json({ events: [], last: await c.get("workspace").lastEvent() });
+			return c.json(await c.get("workspace").events(after));
+		},
+	);
+
+	app.all("/mcp", async (c) => {
+		const me = c.get("me");
+		if (me.kind === "browser") {
+			return c.json(
+				{ error: `${ACTOR_HEADER} ヘッダーに識別名（例：claude-code@server1）が必要です` },
+				400,
+			);
+		}
+		const { origin } = new URL(c.req.url);
+		return createMcpHandler(() => mcpServer(c.get("workspace"), me, origin)).fetch(c.req.raw);
+	});
+
+	app.get("/api/events", (c) => c.get("platform").connect(c.req.raw));
+
+	app.all("/api/*", (c) => c.json({ error: "この API はありません" }, 404));
+
+	app.get("/frame", () => frameResponse());
+
+	app.all("*", async (c) => {
+		const response = await c.get("platform").assets(c.req.raw);
+		const headers = new Headers(response.headers);
+		headers.set("Content-Security-Policy", c.get("platform").isDev ? PAGE_CSP_DEV : PAGE_CSP);
+		headers.set("X-Content-Type-Options", "nosniff");
+		headers.set("Referrer-Policy", "no-referrer");
+		return new Response(response.body, {
+			status: response.status,
+			statusText: response.statusText,
+			headers,
+		});
+	});
+
+	app.onError((error, c) => {
+		console.error(error);
+		return c.json({ error: "サーバーでエラーが起きました" }, 500);
+	});
+
+	return app;
+}

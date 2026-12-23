@@ -7,7 +7,8 @@ export type AuthResult =
 	| { ok: false; status: 400 | 401 | 403 | 500; error: string };
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const denied = (status: 400 | 401 | 403 | 500, error: string): AuthResult => ({
+export const isLocalHost = (url: string): boolean => LOCAL_HOSTS.has(new URL(url).hostname);
+export const denied = (status: 400 | 401 | 403 | 500, error: string): AuthResult => ({
 	ok: false,
 	status,
 	error,
@@ -45,7 +46,7 @@ export async function authenticate(
 	keys?: JWTVerifyGetKey,
 ): Promise<AuthResult> {
 	const actor = request.headers.get(ACTOR_HEADER);
-	if (config.localDev && LOCAL_HOSTS.has(new URL(request.url).hostname)) {
+	if (config.localDev && isLocalHost(request.url)) {
 		return identify({ email: "local" }, actor);
 	}
 	if (!config.teamDomain || !config.audience)

@@ -12,6 +12,7 @@
 | @codemirror/language-data | 6.5.2 | MIT | コードの色分け：言語の一覧と、言語ごとの読み込み | server |
 | @codemirror/state | 6.7.6 | MIT | Markdown のエディタ：本文と変更の管理 | server |
 | @codemirror/view | 6.44.4 | MIT | Markdown のエディタ：表示 | server |
+| @hono/node-server | 2.1.13 | MIT | 手元で動かすサーバー（serve）：HTTP | server |
 | @hono/zod-validator | 0.9.2 | MIT | API の入力の検証 | server |
 | @lezer/common | 1.5.7 | MIT | 構文木の型 | server |
 | @lezer/highlight | 1.2.5 | MIT | コードの色分け：構文と色の対応 | server |
@@ -34,13 +35,14 @@
 | remark-rehype | 11.1.2 | MIT | Markdown から HTML への変換 | core |
 | tailwindcss | 4.3.5 | MIT | CSS の生成 | server |
 | unified | 11.0.5 | MIT | Markdown の変換の土台 | core |
+| ws | 8.23.1、8.23.4 | MIT | 手元で動かすサーバー（serve）：更新を知らせる WebSocket | server |
 | zod | 4.6.6、4.6.7 | MIT | データの形の検証 | core、server |
 
-間接的な依存を含めると170個。ライセンスの内訳は次のとおり。
+間接的な依存を含めると172個。ライセンスの内訳は次のとおり。
 
 | ライセンス | ライブラリ |
 |---|---|
-| MIT | 164個 |
+| MIT | 166個 |
 | Apache-2.0 | @modelcontextprotocol/core、@modelcontextprotocol/server、@opentelemetry/api |
 | BSD-2-Clause | entities |
 | BSD-3-Clause | diff |
@@ -57,6 +59,7 @@
 | @types/node | 24.19.5 | MIT | 型 | 全体 |
 | @types/react | 19.3.4 | MIT | 型 | server |
 | @types/react-dom | 19.3.0 | MIT | 型 | server |
+| @types/ws | 8.5.10 | MIT | 型 | server |
 | @vitejs/plugin-react | 6.4.0 | MIT | React のビルド | server |
 | cf | 1.3.0 | MIT OR Apache-2.0 | Cloudflare の CLI | server |
 | playwright-core | 1.66.1 | Apache-2.0 | ブラウザでの通しテスト | 全体 |

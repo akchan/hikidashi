@@ -8,6 +8,7 @@
 	},
 	"dependencies": {
 		"@hikidashi/core": "*",
+		"@hikidashi/server": "*",
 		"@modelcontextprotocol/server": "^2.6.0"
 	}
 }

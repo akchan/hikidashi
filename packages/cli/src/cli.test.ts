@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { collect } from "./collect.ts";
 import { accessToken, normalizeUrl } from "./oauth.ts";
-import { readStore, updateStore, withLock, type Config } from "./store.ts";
+import { localToken, parseRetention } from "./serve.ts";
+import { readStore, updateStore, withLock, type Config, type Local } from "./store.ts";
 
 let root = "";
 before(async () => {
@@ -95,4 +96,21 @@ test("期限切れのトークンは、同時に使っても1回だけ更新す�
 			assert.equal(mode, 0o600);
 		},
 	);
+});
+
+test("手元のトークンは、serve が待ち受けたアドレスにだけ渡す", async () => {
+	assert.equal(await localToken("http://127.0.0.1:4177"), undefined);
+	await withLock("local", () => updateStore<Local>("local", () => ({ token: "t", port: 4177 })));
+	assert.equal(await localToken("http://127.0.0.1:4177"), "t");
+	await assert.rejects(localToken("http://localhost:4177"), /login http:\/\/127\.0\.0\.1:4177/);
+	assert.equal(await localToken("http://[::1]:4177"), undefined);
+	assert.equal(await localToken("http://127.0.0.1:5173"), undefined);
+	assert.equal(await localToken("http://localhost:5173"), undefined);
+	assert.equal(await localToken("https://example.com:4177"), undefined);
+	assert.equal((await stat(join(root, "config/local.json"))).mode & 0o777, 0o600);
+});
+test("自動削除の日数を読み取る", () => {
+	assert.equal(parseRetention("off"), null);
+	assert.equal(parseRetention("180"), 180);
+	for (const wrong of ["0", "-1", "1.5", "", "60日", "OFF"]) assert.equal(parseRetention(wrong), undefined);
 });
