@@ -1,0 +1,25 @@
+{
+	"name": "@hikidashi/core",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./html": "./src/html.ts",
+		"./markdown": "./src/markdown.ts",
+		"./mcp": "./src/mcp.ts"
+	},
+	"dependencies": {
+		"@modelcontextprotocol/server": "^2.6.0",
+		"diff": "^9.0.0",
+		"parse5": "^8.1.1",
+		"rehype-raw": "^7.0.0",
+		"rehype-stringify": "^10.0.1",
+		"remark-gfm": "^4.0.1",
+		"remark-math": "^6.0.0",
+		"remark-parse": "^11.0.0",
+		"remark-rehype": "^11.1.2",
+		"unified": "^11.0.5",
+		"zod": "^4.6.7"
+	}
+}
