@@ -1,0 +1,92 @@
+@import "tailwindcss";
+/*! daisyUI | MIT License | Copyright (c) 2020 Pouya Saadeghi */
+@plugin "daisyui" {
+	themes: false;
+}
+
+/*
+ * 朱は自分の色。AI には people.ts の色を1人ずつ割り当て、誰が書いたものかを同じ色で示す。
+ * 操作のボタンは墨の色にして、書いた人の色と混ざらないようにする。
+ */
+@plugin "daisyui/theme" {
+	name: "hikidashi";
+	default: true;
+	color-scheme: light;
+	--color-base-100: oklch(100% 0 0);
+	--color-base-200: oklch(95.6% 0.005 250);
+	--color-base-300: oklch(88.5% 0.008 250);
+	--color-base-content: oklch(26% 0.022 258);
+	--color-primary: oklch(30% 0.028 258);
+	--color-primary-content: oklch(98% 0.004 250);
+	--color-secondary: oklch(46% 0.115 256);
+	--color-secondary-content: oklch(98% 0.01 256);
+	--color-accent: oklch(57% 0.185 33);
+	--color-accent-content: oklch(99% 0.01 33);
+	--color-neutral: oklch(40% 0.02 258);
+	--color-neutral-content: oklch(98% 0.004 250);
+	--color-info: oklch(46% 0.115 256);
+	--color-info-content: oklch(98% 0.01 256);
+	--color-success: oklch(48% 0.1 155);
+	--color-success-content: oklch(98% 0.01 155);
+	--color-warning: oklch(82% 0.13 82);
+	--color-warning-content: oklch(28% 0.05 70);
+	--color-error: oklch(50% 0.17 22);
+	--color-error-content: oklch(98% 0.01 22);
+	--radius-selector: 0.25rem;
+	--radius-field: 0.3125rem;
+	--radius-box: 0.5rem;
+	--size-selector: 0.25rem;
+	--size-field: 0.25rem;
+	--border: 1px;
+	--depth: 0;
+	--noise: 0;
+}
+
+@plugin "daisyui/theme" {
+	name: "hikidashi-dark";
+	prefersdark: true;
+	color-scheme: dark;
+	--color-base-100: oklch(24% 0.014 258);
+	--color-base-200: oklch(19.5% 0.013 258);
+	--color-base-300: oklch(34% 0.016 258);
+	--color-base-content: oklch(91% 0.008 250);
+	--color-primary: oklch(90% 0.01 250);
+	--color-primary-content: oklch(22% 0.02 258);
+	--color-secondary: oklch(74% 0.1 252);
+	--color-secondary-content: oklch(20% 0.03 256);
+	--color-accent: oklch(71% 0.155 37);
+	--color-accent-content: oklch(20% 0.04 33);
+	--color-neutral: oklch(70% 0.015 258);
+	--color-neutral-content: oklch(20% 0.02 258);
+	--color-info: oklch(74% 0.1 252);
+	--color-info-content: oklch(20% 0.03 256);
+	--color-success: oklch(74% 0.12 155);
+	--color-success-content: oklch(20% 0.03 155);
+	--color-warning: oklch(80% 0.12 82);
+	--color-warning-content: oklch(25% 0.05 70);
+	--color-error: oklch(70% 0.15 22);
+	--color-error-content: oklch(20% 0.04 22);
+	--radius-selector: 0.25rem;
+	--radius-field: 0.3125rem;
+	--radius-box: 0.5rem;
+	--size-selector: 0.25rem;
+	--size-field: 0.25rem;
+	--border: 1px;
+	--depth: 0;
+	--noise: 0;
+}
+
+@layer base {
+	:root {
+		--who: 214 69 38;
+	}
+	html {
+		font-family: "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", system-ui, sans-serif;
+		font-feature-settings: "palt" 0;
+		line-break: strict;
+	}
+	:focus-visible {
+		outline: 2px solid var(--color-secondary);
+		outline-offset: 2px;
+	}
+}
