@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode }
 import { send, useAction, type Files, type LoadedVersion } from "./api.ts";
 import type { Change as VersionChange } from "./changes.ts";
 import type { Box } from "./frame-agent.ts";
+import { useSteady } from "./hold.ts";
 import { Author, Change, Composer, ErrorNote, Time } from "./parts.tsx";
 import { useColor, whoStyle } from "./people.ts";
 
@@ -362,24 +363,45 @@ function ProposalBody({ proposal: p, context }: { proposal: Proposal; context: N
 				</p>
 			)}
 			{isPending && !readOnly && (
-				<div className="mt-3 flex items-center gap-2">
-					<DecisionButton
-						label="承認"
-						path="M3 8.5 6.5 12 13 4.5"
-						className="btn-primary"
-						disabled={decide.isPending || isStale}
-						onClick={() => decide.mutate("approved")}
-					/>
-					<DecisionButton
-						label="拒否"
-						path="M4 4l8 8M12 4l-8 8"
-						disabled={decide.isPending}
-						onClick={() => decide.mutate("rejected")}
-					/>
-				</div>
+				<Decision stale={isStale} pending={decide.isPending} onDecide={decide.mutate} />
 			)}
 			<ErrorNote error={decide.error} />
 		</>
+	);
+}
+
+function Decision({
+	stale,
+	pending,
+	onDecide,
+}: {
+	stale: boolean;
+	pending: boolean;
+	onDecide: (decision: "approved" | "rejected") => void;
+}) {
+	const row = useRef<HTMLDivElement>(null);
+	const { steady, isSteady } = useSteady(row);
+	const decide = (decision: "approved" | "rejected") => () => {
+		if (isSteady()) onDecide(decision);
+	};
+	return (
+		<div ref={row} className="mt-3 flex items-center gap-2">
+			<DecisionButton
+				label="承認"
+				path="M3 8.5 6.5 12 13 4.5"
+				className="btn-primary"
+				held={!steady}
+				disabled={pending || stale}
+				onClick={decide("approved")}
+			/>
+			<DecisionButton
+				label="拒否"
+				path="M4 4l8 8M12 4l-8 8"
+				held={!steady}
+				disabled={pending}
+				onClick={decide("rejected")}
+			/>
+		</div>
 	);
 }
 
@@ -387,12 +409,15 @@ function DecisionButton({
 	label,
 	path,
 	className = "",
+	held,
 	disabled,
 	onClick,
 }: {
 	label: string;
 	path: string;
 	className?: string;
+	/** 出た直後か動いた直後で、まだ押せない */
+	held: boolean;
 	disabled: boolean;
 	onClick: () => void;
 }) {
@@ -403,6 +428,8 @@ function DecisionButton({
 				aria-label={label}
 				className={`btn btn-square btn-sm ${className}`}
 				disabled={disabled}
+				// disabled にすると、キーボードで選んでいたボタンから外れてしまう
+				aria-disabled={held}
 				onClick={onClick}
 			>
 				<svg viewBox="0 0 16 16" className="size-4 fill-none stroke-current" aria-hidden="true">

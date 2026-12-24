@@ -111,6 +111,12 @@ async function editMode(page: Page): Promise<Frame> {
 	await setMode(page, "編集");
 	return frameWith(page, '[data-hk-mode="edit"] body');
 }
+/** 押せるようになってから押す。押せないうちに click を呼ぶと、Playwright が画面をスクロールさせる */
+async function decide(page: Page, label: "承認" | "拒否"): Promise<void> {
+	const button = page.locator(`button[aria-label="${label}"][aria-disabled="false"]`);
+	await button.waitFor();
+	await button.click();
+}
 /** 日本語入力の変換と確定 */
 async function ime(page: Page, steps: string[], result: string): Promise<void> {
 	const cdp = await page.context().newCDPSession(page);
@@ -267,7 +273,7 @@ describe("レビュー", { concurrency: 5 }, () => {
 		await until(() => frame.evaluate(() => scrollY > 300), "提案の位置への移動");
 		await sleep(700);
 		const y = await frame.evaluate(() => scrollY);
-		await page.getByRole("button", { name: "承認", exact: true }).click();
+		await decide(page, "承認");
 		await saved(id, 2);
 		const next = await until(async () => {
 			const f = page.frames().find((x) => x.url().includes("/frame"));
@@ -634,7 +640,7 @@ title: 原稿
 		await line(page, "新しい見出し").waitFor();
 		assert.equal(await line(page, "項目一").textContent(), "•項目一を直した");
 		await page.locator(".md-ins").click();
-		await page.getByRole("button", { name: "承認", exact: true }).click();
+		await decide(page, "承認");
 		await line(page, "最後の文。").waitFor();
 		await page.getByText("保存していない書き換え 1").waitFor();
 		await page.getByRole("button", { name: "保存する" }).click();
@@ -835,6 +841,66 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.close();
 	});
 
+	test("資料が出したばかりのボタンや、選んだばかりのボタンは、すぐには押せない", async () => {
+		const { id, url } = await create("j.html", `<h1>題</h1><p>古い文です。</p>${LONG}`);
+		await api(`/api/documents/${id}/proposals`, {
+			edit: { before: "古い文", after: "新しい文" },
+			reason: "理由",
+		});
+		const page = await open(url);
+		const frame = await frameWith(page, "ins[data-hk-p]");
+		const proposal = (await detail(id)).proposals[0]?.id ?? "";
+		const status = async () => (await detail(id)).proposals[0]?.status;
+		/** 承認のボタンが出るか動くかした、その描画のうちに押す */
+		const clickAtOnce = (from: number | undefined) =>
+			page.evaluate(async (old) => {
+				for (let i = 0; i < 300; i++) {
+					const button = document.querySelector<HTMLElement>('button[aria-label="承認"]');
+					const top = button?.getBoundingClientRect().top;
+					if (button && top !== undefined && (old === undefined || Math.abs(top - old) > 50)) {
+						button.click();
+						return;
+					}
+					await new Promise(requestAnimationFrame);
+				}
+				throw new Error("ボタンが出ないか、動きません");
+			}, from);
+		await Promise.all([
+			clickAtOnce(undefined),
+			frame.evaluate(
+				(key) => parent.postMessage({ type: "hikidashi:select", id: key }, "*"),
+				proposal,
+			),
+		]);
+		await sleep(300);
+		assert.equal(await status(), "pending");
+		// 押せるようになったカードを動かしても、動いた直後は押せない
+		const button = page.getByRole("button", { name: "承認", exact: true });
+		await page.locator('button[aria-label="承認"][aria-disabled="false"]').waitFor();
+		const top = (await button.boundingBox())?.y;
+		await Promise.all([clickAtOnce(top), frame.evaluate(() => scrollTo(0, 80))]);
+		await sleep(300);
+		assert.equal(await status(), "pending");
+		await button.click();
+		await saved(id, 2);
+
+		const edit = await editMode(page);
+		await caret(edit, "新しい文です。");
+		await page.keyboard.type("追記。");
+		await page.getByText("保存していない書き換え 1").waitFor();
+		await edit.evaluate(() => parent.postMessage({ type: "hikidashi:save-key" }, "*"));
+		await page.locator("button:focus", { hasText: "保存する" }).waitFor();
+		// 本文に打っているつもりで続ける間は、Enter でも空白でも保存されない
+		for (const key of ["Enter", "a", " ", "i", "Enter"])
+			await page.keyboard.press(key, { delay: 20 });
+		await sleep(300);
+		assert.equal((await detail(id)).document.latestVersion, 2);
+		await page.locator('button:focus[aria-disabled="false"]').waitFor();
+		await page.keyboard.press("Enter");
+		assert.match(await saved(id, 3), /新しい文です。追記。/);
+		await page.close();
+	});
+
 	test("watch が、人の操作を1行で知らせる", async () => {
 		const { id } = await create("i.html", "<h1>題</h1>");
 		const waiting = cli("watch", id, "--once", "--json");
@@ -975,7 +1041,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		const edit = { before: "本文です。", after: "本文を直しました。", prefix: "", suffix: "" };
 		await api(`/api/documents/${id}/proposals`, { edit, reason: "言い換え" });
 		await page.locator(".md-ins").click();
-		await page.getByRole("button", { name: "承認", exact: true }).click();
+		await decide(page, "承認");
 		assert.equal(await saved(id, 3), "# 書き始め\n\n本文を直しました。");
 		await page.close();
 	});
@@ -1058,7 +1124,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await caret(frame, "本文です。");
 		await page.keyboard.type("追記。");
 		await page.keyboard.press("ControlOrMeta+s");
-		await page.locator("button:focus", { hasText: "保存する" }).waitFor();
+		await page.locator('button:focus[aria-disabled="false"]', { hasText: "保存する" }).waitFor();
 		await page.keyboard.press("Enter");
 		assert.equal(await saved(html.id, 2), "<h1>題</h1><p>本文です。追記。</p>");
 		// 閉じた状態は、別の文書でも続く
@@ -1131,7 +1197,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		// コメントの印は付かず、変更をクリックすると承認と拒否ができる
 		assert.equal(await page.getByRole("button", { name: /を開く：/ }).count(), 0);
 		await frame.click("ins[data-hk-p]");
-		await page.getByRole("button", { name: "承認", exact: true }).click();
+		await decide(page, "承認");
 		const svg = '<svg width="100" height="30"><text y="20">図の字</text></svg>';
 		assert.equal(
 			await saved(html.id, 2),
@@ -1170,7 +1236,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.getByRole("button", { name: "コメント", exact: true }).waitFor();
 		for (const version of [2, 3]) {
 			await page.locator(".md-ins").first().click();
-			await page.getByRole("button", { name: "承認", exact: true }).click();
+			await decide(page, "承認");
 			await saved(md.id, version);
 			await until(
 				async () => (await page.locator(".md-ins").count()) === 3 - version,
@@ -1324,11 +1390,11 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.locator(".md-ins").first().click();
 		await page.getByRole("button", { name: "承認", exact: true }).hover();
 		await page.locator('.tooltip[data-tip="承認"]').waitFor();
-		await page.getByRole("button", { name: "承認", exact: true }).click();
+		await decide(page, "承認");
 		assert.equal(await saved(md.id, 2), `# 題\n\n${after}\n\n同じ文。\n\n同じ文。\n`);
 		await until(async () => (await page.locator(".md-ins").count()) === 1, "承認の反映");
 		await page.locator(".md-ins").click();
-		await page.getByRole("button", { name: "拒否", exact: true }).click();
+		await decide(page, "拒否");
 		await until(async () => (await page.locator(".md-ins").count()) === 0, "拒否の反映");
 		const stale = await propose({ document: md.id, edits: again, version: 1 });
 		assert.ok(stale.isError && stale.text.includes("版2"));

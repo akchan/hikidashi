@@ -23,6 +23,7 @@ import {
 import type { Box, FrameItem, FrameMode, ImageTarget } from "./frame-agent.ts";
 import { CommentButton, CommentPanel, type Listed } from "./comment-panel.tsx";
 import { History } from "./history.tsx";
+import { useHold } from "./hold.ts";
 import type { MarkdownHandle, MarkdownItem } from "./markdown/editor.tsx";
 import { Notes, type Note, type NoteContext } from "./notes.tsx";
 import { ErrorNote, Modal } from "./parts.tsx";
@@ -350,6 +351,7 @@ function Review({ detail, version, visible, onDirty }: Props & { detail: Documen
 		if (isSuggesting && isHtml && taken.some((d) => d.image)) redrawFrame();
 	});
 	const { isPending: isSaving, mutate: startSave } = save;
+	const saveHold = useHold();
 	const trySave = (): void => {
 		if (hasDrafts && !isSaving) startSave(undefined);
 	};
@@ -495,7 +497,11 @@ function Review({ detail, version, visible, onDirty }: Props & { detail: Documen
 		onSaveKey: () => {
 			if (mode !== "edit" || isSuggesting) return;
 			setFolded(false);
-			requestAnimationFrame(() => saveButton.current?.focus());
+			requestAnimationFrame(() => {
+				// 資料に向けて打っている途中の Enter や空白で、保存してしまわないようにする
+				saveHold.hold();
+				saveButton.current?.focus();
+			});
 		},
 		onSettled: (hks) => isSuggesting && !hasFailed && setSettled((old) => [...old, ...hks]),
 		onEditImage: (image) => mode === "edit" && setImageTarget(image),
@@ -621,7 +627,9 @@ function Review({ detail, version, visible, onDirty }: Props & { detail: Documen
 								saving={isSaving}
 								error={save.error}
 								saveRef={saveButton}
-								onSave={trySave}
+								held={saveHold.held}
+								onSave={() => !saveHold.isHeld() && trySave()}
+								onOtherKey={() => saveHold.isHeld() && saveHold.hold()}
 								onDiscard={discard}
 							/>
 						)}

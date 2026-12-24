@@ -288,7 +288,9 @@ export function DraftBar({
 	saving,
 	error,
 	saveRef,
+	held,
 	onSave,
+	onOtherKey,
 	onDiscard,
 }: {
 	count: number;
@@ -299,7 +301,11 @@ export function DraftBar({
 	saving: boolean;
 	error: Error | null;
 	saveRef: Ref<HTMLButtonElement>;
+	/** 自動で選ばれた直後で、まだ押せない */
+	held: boolean;
 	onSave: () => void;
+	/** 保存のボタンが選ばれている間に、押す操作ではないキーが打たれた */
+	onOtherKey: () => void;
 	onDiscard: () => void;
 }) {
 	return (
@@ -326,7 +332,11 @@ export function DraftBar({
 						title="⌘S"
 						className="btn btn-primary btn-xs px-2"
 						disabled={saving}
+						aria-disabled={held}
 						onClick={onSave}
+						onKeyDown={(event) => {
+							if (event.repeat || (event.key !== "Enter" && event.key !== " ")) onOtherKey();
+						}}
 					>
 						{suggesting ? "もう一度記録する" : "保存する"}
 					</button>
