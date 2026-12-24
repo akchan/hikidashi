@@ -290,7 +290,7 @@ describe("レビュー", { concurrency: 5 }, () => {
 		await page.close();
 	});
 
-	test("提案の内容は本文で示し、本文では分からない変更だけをカードに出す", async () => {
+	test("提案の内容は Markdown では本文で示し、本文では分からない変更だけをカードに出す", async () => {
 		const md = await create(
 			"card.md",
 			"# 題\n\n古い文。\n\n[資料](https://a.example/)を見る。\n\n式は $x^2$ です。\n\n$$\ny=1\n$$\n",
@@ -812,6 +812,26 @@ setTimeout(() => parent.postMessage({ type: "hikidashi:edit", hk: 1, index: 0, b
 		assert.deepEqual(result, { fetch: "拒否", parent: "拒否", cookie: "拒否", open: "拒否" });
 		assert.equal(await page.getByText("保存していない書き換え").count(), 0);
 		assert.equal((await detail(id)).document.latestVersion, 1);
+		await page.close();
+	});
+
+	test("資料が本文の印を書き換えても、カードには実際の変更が出る", async () => {
+		const { id, url } = await create(
+			"i.html",
+			`<h1>題</h1><p>費用は100円です。</p><script>
+setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e.textContent = "110" }), 30);
+</script>`,
+		);
+		await api(`/api/documents/${id}/proposals`, {
+			edit: { before: "100円", after: "900円" },
+			reason: "誤字",
+		});
+		const page = await open(url);
+		await page.getByRole("button", { name: "提案を開く：誤字" }).click();
+		const card = page.getByRole("region", { name: "提案" });
+		await card.getByText("変更前：").waitFor({ state: "attached" });
+		const text = (await card.textContent()) ?? "";
+		assert.match(text, /変更前：100円変更後：900円/);
 		await page.close();
 	});
 

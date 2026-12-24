@@ -513,10 +513,8 @@ function Review({ detail, version, visible, onDirty }: Props & { detail: Documen
 		stale,
 		readOnly,
 		isInText: ({ id: key, edit }) =>
-			edit !== null &&
-			(isHtml
-				? page?.marked.has(key) === true
-				: key in placement.boxes && !placement.unseen.includes(key)),
+			// HTML の資料はスクリプトや CSS で本文の印を変えられるので、必ずカードにも出す
+			!isHtml && edit !== null && key in placement.boxes && !placement.unseen.includes(key),
 		onClose: closeNote,
 	};
 	const overlay = (
