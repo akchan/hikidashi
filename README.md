@@ -16,11 +16,13 @@ hikidashi gives you a browser review UI backed by either a local Node.js server 
 - Comment on quoted text, figures, tables, or images, and reply in threads with multiple agents (Claude Code, Codex, Antigravity, and others).
 - Accept or reject line-level proposals from agents, or edit text directly in Edit or Suggest mode. Proposals can only be approved or rejected by you in a browser, never through CLI or MCP tools.
 - Keep your manual edits safe. Re-pushing a stale file is refused if it would overwrite changes you made in the browser.
-- Switch languages automatically. The UI follows your browser language priority between English and Japanese, defaulting to English.
 
 ### What it does not do
 
-hikidashi is built for reviewing documents and reports, and leaves stateful app backends out of scope. It does not provide a database or persistent storage API to rendered pages, and JavaScript inside an HTML document cannot upload files or make network requests (the preview iframe runs with an opaque origin and `connect-src 'none'`). Updates and image attachments go through the CLI, MCP tools, or the review UI.
+hikidashi is built for reviewing documents and reports, and leaves stateful app backends out of scope.
+
+- No database or persistent storage API for rendered pages. The preview iframe runs with an opaque origin.
+- No file uploads or network requests from JavaScript inside an HTML document. The iframe enforces `connect-src 'none'`. Updates and image attachments go through the CLI, MCP tools, or the review UI.
 
 ## Requirements
 
