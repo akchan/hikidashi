@@ -1,12 +1,20 @@
 import type { DocumentDetail, VersionSummary } from "@hikidashi/core";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { versionQuery } from "./api.ts";
-import { compare } from "./changes.ts";
-import { Author, Change, ErrorNote, Modal, Time } from "./parts.tsx";
+import { visibleLines } from "@hikidashi/core/html";
+import { Fragment, useMemo, useState, type CSSProperties } from "react";
+import { versionQuery, type LoadedVersion } from "./api.ts";
+import { hunksOf } from "./diff.ts";
+import { count, t } from "./i18n.ts";
+import { Author, DiffRows, ErrorNote, Modal, Time } from "./parts.tsx";
 import { navigate, routePath } from "./route.ts";
 
-const KINDS = { create: "作成", push: "送信", edit: "書き換え", proposal: "提案を承認" };
+const KINDS = {
+	create: t("作成", "Created"),
+	push: t("送信", "Pushed"),
+	edit: t("書き換え", "Edited"),
+	proposal: t("提案を承認", "Approved"),
+	undo: t("承認を取り消し", "Undone"),
+};
 
 export function History({
 	detail,
@@ -18,14 +26,15 @@ export function History({
 }: {
 	detail: DocumentDetail;
 	shown: number;
-	/** 本文に色を付けている、前の版からの変更の数 */
+	/** Number of highlighted changes: those of the last push by an AI, and those made after it */
 	changes: number;
 	showChanges: boolean;
 	onShowChanges: (show: boolean) => void;
 	onClose: () => void;
 }) {
+	const hasPush = detail.versions.some((v) => v.kind === "push" && v.version <= shown);
 	return (
-		<Modal title="履歴" onClose={onClose} wide>
+		<Modal title={t("履歴", "History")} onClose={onClose} wide>
 			{changes > 0 && (
 				<label className="mb-2 flex cursor-pointer items-center gap-2 text-[0.8125rem]">
 					<input
@@ -34,7 +43,15 @@ export function History({
 						checked={showChanges}
 						onChange={(event) => onShowChanges(event.target.checked)}
 					/>
-					前の版からの変更（{changes}か所）を、本文に色で示す
+					{hasPush
+						? t(
+								`AIの最後の送信と、その後の変更（${changes}か所）を、本文に色で示す`,
+								`Highlight ${count(changes, "change")} from the last push by an AI and after it`,
+							)
+						: t(
+								`承認した提案による変更（${changes}か所）を、本文に色で示す`,
+								`Highlight ${count(changes, "change")} from approved proposals`,
+							)}
 				</label>
 			)}
 			<ol className="max-h-[60vh] divide-y divide-base-300 overflow-y-auto">
@@ -50,7 +67,7 @@ export function History({
 			</ol>
 			<div className="modal-action">
 				<button type="button" className="btn btn-ghost" onClick={onClose}>
-					閉じる
+					{t("閉じる", "Close")}
 				</button>
 			</div>
 		</Modal>
@@ -70,25 +87,34 @@ function VersionItem({
 }) {
 	const { id, latestVersion } = detail.document;
 	const [open, setOpen] = useState(false);
+	// Some numbers are missing, because the automatic saves are put together into one version
+	const previous = detail.versions
+		.map(({ version }) => version)
+		.filter((version) => version < v.version)
+		.sort((a, b) => b - a)[0];
 	return (
 		<li className="py-3">
-			<div className="flex items-center gap-3 text-xs">
-				<span className="w-10 text-[0.8125rem] font-semibold tabular-nums">版{v.version}</span>
-				<span className="w-20 shrink-0">{KINDS[v.kind]}</span>
-				<span className="min-w-0 flex-1">
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+				<span className="w-10 shrink-0 text-[0.8125rem] font-semibold tabular-nums">
+					{t(`版${v.version}`, `v${v.version}`)}
+				</span>
+				<span className="w-24 shrink-0">{KINDS[v.kind]}</span>
+				<span className="min-w-0 flex-1 basis-28">
 					<Author name={v.actor} mine={v.kind !== "push"} />
 				</span>
 				<span className="text-base-content/60">
 					<Time at={v.createdAt} />
 				</span>
-				{v.version > 1 && (
+				{previous !== undefined && (
 					<button
 						type="button"
 						className="btn btn-xs font-normal"
 						aria-expanded={open}
 						onClick={() => setOpen(!open)}
 					>
-						{open ? "差分を閉じる" : `版${v.version - 1}との差分`}
+						{open
+							? t("差分を閉じる", "Hide changes")
+							: t(`版${previous}との差分`, `Changes from v${previous}`)}
 					</button>
 				)}
 				<button
@@ -100,41 +126,95 @@ function VersionItem({
 						onClose();
 					}}
 				>
-					{v.version === shown ? "表示中" : "この版を見る"}
+					{v.version === shown ? t("表示中", "Shown") : t("この版を見る", "View")}
 				</button>
 			</div>
-			{open && <Differences detail={detail} version={v.version} />}
+			{open && previous !== undefined && (
+				<Differences detail={detail} previous={previous} version={v.version} />
+			)}
 		</li>
 	);
 }
 
-function Differences({ detail, version }: { detail: DocumentDetail; version: number }) {
+const isSame = (a: LoadedVersion, b: LoadedVersion): boolean => {
+	const key = ({ assets }: LoadedVersion): string =>
+		assets
+			.map(({ ref, hash }) => `${ref}\n${hash}`)
+			.sort()
+			.join("\n");
+	return a.content === b.content && key(a) === key(b);
+};
+
+function Differences({
+	detail,
+	previous,
+	version,
+}: {
+	detail: DocumentDetail;
+	previous: number;
+	version: number;
+}) {
 	const { id, format } = detail.document;
-	const before = useQuery(versionQuery(id, version - 1));
+	const before = useQuery(versionQuery(id, previous));
 	const after = useQuery(versionQuery(id, version));
-	const changes = useQuery({
-		queryKey: ["difference", id, version],
-		enabled: before.data !== undefined && after.data !== undefined,
-		staleTime: Number.POSITIVE_INFINITY,
-		queryFn: () => compare(before.data?.content ?? "", after.data?.content ?? "", format),
-	});
-	const error = before.error ?? after.error ?? changes.error;
+	const isHtml = format === "html";
+	const hunks = useMemo(() => {
+		if (before.data === undefined || after.data === undefined) return undefined;
+		// The source of an HTML document is hard to read, so compare its visible text
+		const [a, b] = [before.data.content, after.data.content].map((content) =>
+			isHtml
+				? visibleLines(content)
+						.map((line) => `${line}\n`)
+						.join("")
+				: content,
+		);
+		return hunksOf(a ?? "", b ?? "");
+	}, [before.data, after.data, isHtml]);
+	const error = before.error ?? after.error;
 	if (error) return <ErrorNote error={error} />;
-	if (!changes.data) {
-		return <span className="loading loading-dots loading-xs mt-2 block" aria-label="読み込み中" />;
+	if (!hunks) {
+		return (
+			<span
+				className="loading loading-dots loading-xs mt-2 block"
+				aria-label={t("読み込み中", "Loading")}
+			/>
+		);
 	}
-	if (changes.data.length === 0) {
+	if (before.data && after.data && isSame(before.data, after.data)) {
 		return (
 			<p className="mt-2 text-xs leading-relaxed text-base-content/70">
-				文章の変更はありません（タグ、スタイル、スクリプト、画像だけの変更です）。
+				{t("前の版と同じ内容です。", "This version is the same as the previous one.")}
 			</p>
 		);
 	}
+	if (hunks.length === 0) {
+		return (
+			<p className="mt-2 text-xs leading-relaxed text-base-content/70">
+				{isHtml
+					? t(
+							"文章の変更はありません（タグ、スタイル、スクリプト、画像だけの変更です）。",
+							"The text is the same. Only tags, styles, scripts, or images changed.",
+						)
+					: t(
+							"文章の変更はありません（画像だけの変更です）。",
+							"The text is the same. Only images changed.",
+						)}
+			</p>
+		);
+	}
+	// The highest line numbers are in the last hunk, but not always in its last row
+	const numbers = (hunks.at(-1)?.rows ?? []).flatMap((row) => [row.before ?? 0, row.after ?? 0]);
+	const digits = String(numbers.reduce((a, b) => Math.max(a, b), 0)).length;
 	return (
-		<div className="mt-3 flex flex-col gap-2">
-			{changes.data.map((c, i) => (
-				// 計算した差分は並びが変わらないので、位置を key にしてよい
-				<Change key={i} before={c.before} after={c.after} />
+		<div className="udiff mt-3" style={{ "--digits": digits } as CSSProperties}>
+			{hunks.map((hunk, i) => (
+				// The computed diff is never reordered, so the index is safe to use as the key
+				<Fragment key={i}>
+					{/* The lines of the visible text have no numbers in the file, so only separate the hunks */}
+					{!isHtml && <div className="udiff-header">{hunk.header}</div>}
+					{isHtml && i > 0 && <div className="udiff-header">⋯</div>}
+					<DiffRows rows={hunk.rows} isNumbered={!isHtml} />
+				</Fragment>
 			))}
 		</div>
 	);

@@ -1,7 +1,7 @@
 import {
-	ACTOR_HEADER,
 	MAX_ITEM_BYTES,
 	decisionSchema,
+	decisionsSchema,
 	hashSchema,
 	newCommentSchema,
 	newProposalSchema,
@@ -9,6 +9,7 @@ import {
 	pushRequestSchema,
 	saveEditsSchema,
 	sha256,
+	type ErrorCode,
 	type Me,
 } from "@hikidashi/core";
 import { createMcpHandler } from "@modelcontextprotocol/server";
@@ -17,26 +18,29 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
 import { z } from "zod";
-import type { AuthResult } from "./auth.ts";
+import { NEEDS_ACTOR, type AuthResult } from "./auth.ts";
 import { frameResponse } from "./frame.ts";
 import { mcpServer } from "./mcp.ts";
 import type { Documents, Result } from "./documents.ts";
 
-/** Durable Object を通しても、直接呼んでも同じに見えるようにした、文書の操作 */
+/**
+ * Document operations, typed so that calls look the same whether they are direct or go through a
+ * Durable Object
+ */
 export type Workspace = {
 	[K in Exclude<keyof Documents, "expire" | "history">]: (
 		...args: Parameters<Documents[K]>
 	) => ReturnType<Documents[K]> | Promise<Awaited<ReturnType<Documents[K]>>>;
 };
-/** 動かす環境（Cloudflare か手元の Node.js）で違うところ */
+/** What differs between environments (Cloudflare or local Node.js) */
 export type Platform = {
 	workspace: Workspace;
 	authenticate(request: Request): Promise<AuthResult>;
-	/** 画面のファイルを返す */
+	/** Returns the UI files */
 	assets(request: Request): Promise<Response>;
-	/** 更新を知らせる WebSocket につなぐ */
+	/** Connects to the WebSocket that announces updates */
 	connect(request: Request): Response | Promise<Response>;
-	/** 開発サーバーか。画面の制限を緩める */
+	/** Whether this is the development server. Relaxes the restrictions on the UI */
 	isDev: boolean;
 };
 type AppEnv = {
@@ -53,14 +57,15 @@ const PAGE_CSP = [
 	"base-uri 'none'",
 	"object-src 'none'",
 ].join("; ");
-// cf dev では Vite が画面にスクリプトを差し込むので、枠に関する制限だけを付ける
+// Vite injects scripts into the UI under cf dev, so apply only the frame restrictions
 const PAGE_CSP_DEV = "frame-src 'self'; frame-ancestors 'none'";
 
-const tooLarge = { error: "1件の上限（7.5MB）を超えています" };
+/** Body of an error response. The UI shows its own message for the code */
+const failure = (code: ErrorCode, error: string) => ({ error, code });
+const tooLarge = failure("too_large", "The data exceeds the limit of 7.5 MB");
+const noDocument = failure("no_document", "The document was not found");
 
-const noDocument = { error: "文書がありません" };
-
-/** 入力の誤りを、他のエラーと同じ { error } の形で返す */
+/** Returns invalid input in the same form as other errors */
 const onInvalid = (
 	result: {
 		success: boolean;
@@ -69,16 +74,21 @@ const onInvalid = (
 	c: Context,
 ): Response | undefined => {
 	if (result.success) return undefined;
-	const detail = (result.error?.issues ?? []).map((i) => `${i.path.join(".")}：${i.message}`);
-	return c.json({ error: `入力が正しくありません（${detail.join("、")}）` }, 400);
+	const detail = (result.error?.issues ?? []).map((i) =>
+		[i.path.join("."), i.message].filter(Boolean).join(": "),
+	);
+	return c.json(failure("invalid_input", `Invalid input (${detail.join("; ")})`), 400);
 };
 
 const send = <T>(c: Context, result: Result<T>): Response =>
-	result.ok ? c.json(result.value) : c.json({ error: result.error }, result.status);
+	result.ok ? c.json(result.value) : c.json(failure(result.code, result.error), result.status);
 
 const browserOnly = createMiddleware<AppEnv>(async (c, next) => {
 	if (c.get("me").kind !== "browser") {
-		return c.json({ error: "この操作は、ブラウザでログインした本人だけができます" }, 403);
+		return c.json(
+			failure("browser_only", "Only the user, logged in through a browser, can do this"),
+			403,
+		);
 	}
 	return next();
 });
@@ -89,16 +99,19 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 	app.use(async (c, next) => {
 		const platform = platformOf(c.env as E);
 		const auth = await platform.authenticate(c.req.raw);
-		if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+		if (!auth.ok) {
+			const code = auth.status === 401 ? "not_logged_in" : "";
+			return c.json({ error: auth.error, code }, auth.status);
+		}
 		c.set("me", auth.me);
 		c.set("platform", platform);
 		c.set("workspace", platform.workspace);
-		// 他のサイトや隔離した枠から、ログイン済みのブラウザを使って操作されるのを防ぐ
+		// Prevent other sites and sandboxed frames from acting through a logged-in browser
 		const origin = c.req.header("Origin");
 		const isWrite =
 			!["GET", "HEAD"].includes(c.req.method) || c.req.header("Upgrade") === "websocket";
 		if (isWrite && origin !== undefined && origin !== new URL(c.req.url).origin) {
-			return c.json({ error: "別のサイトからの操作は受け付けません" }, 403);
+			return c.json(failure("other_site", "Requests from other sites are not accepted"), 403);
 		}
 		return next();
 	});
@@ -108,12 +121,12 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 	app.get("/api/documents", async (c) => c.json({ documents: await c.get("workspace").list() }));
 
 	app.get("/api/documents/:id", async (c) => {
-		const detail = await c.get("workspace").detail(c.req.param("id"));
+		const detail = await c.get("workspace").detail(c.req.param("id"), c.get("me"));
 		return detail ? c.json(detail) : c.json(noDocument, 404);
 	});
 
 	app.get("/api/documents/:id/status", async (c) => {
-		const status = await c.get("workspace").status(c.req.param("id"));
+		const status = await c.get("workspace").status(c.req.param("id"), c.get("me"));
 		return status ? c.json(status) : c.json(noDocument, 404);
 	});
 
@@ -126,8 +139,10 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 		),
 		async (c) => {
 			const { id, version } = c.req.valid("param");
-			const found = await c.get("workspace").version(id, version);
-			return found ? c.json(found) : c.json({ error: "版がありません" }, 404);
+			const found = await c.get("workspace").version(id, version, c.get("me"));
+			return found
+				? c.json(found)
+				: c.json(failure("no_version", "The version was not found"), 404);
 		},
 	);
 
@@ -156,7 +171,7 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 			),
 	);
 
-	// ここから下の操作は、ブラウザでログインした自分だけができる（DESIGN.md 8章）
+	// Only the user, logged in through a browser, can perform the operations below
 	app.post(
 		"/api/proposals/:id/decision",
 		browserOnly,
@@ -165,6 +180,19 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 			const { decision } = c.req.valid("json");
 			return send(c, await c.get("workspace").decide(c.req.param("id"), decision, c.get("me")));
 		},
+	);
+	app.post(
+		"/api/documents/:id/decisions",
+		browserOnly,
+		zValidator("json", decisionsSchema, onInvalid),
+		async (c) =>
+			send(
+				c,
+				await c.get("workspace").decideAll(c.req.param("id"), c.req.valid("json"), c.get("me")),
+			),
+	);
+	app.post("/api/proposals/:id/reopen", browserOnly, async (c) =>
+		send(c, await c.get("workspace").reopen(c.req.param("id"), c.get("me"))),
 	);
 	app.post(
 		"/api/documents/:id/edits",
@@ -224,12 +252,18 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 			if (new TextEncoder().encode(request.content).byteLength > MAX_ITEM_BYTES)
 				return c.json(tooLarge, 413);
 			if (new Set(request.assets.map((a) => a.ref)).size !== request.assets.length) {
-				return c.json({ error: "同じ参照の画像が重複しています" }, 400);
+				return c.json(failure("invalid_input", "Several images have the same reference"), 400);
 			}
 			const pushed = await c.get("workspace").push(request, c.get("me"));
 			if (pushed.ok) return c.json(pushed.result, pushed.result.created ? 201 : 200);
-			if ("conflict" in pushed) return c.json(pushed.conflict, 409);
-			return c.json({ error: "送られていない画像があります", missing: pushed.missing }, 422);
+			if ("refusal" in pushed) return c.json(pushed.refusal, 409);
+			return c.json(
+				{
+					...failure("missing_files", "Some images have not been uploaded"),
+					missing: pushed.missing,
+				},
+				422,
+			);
 		},
 	);
 
@@ -248,7 +282,7 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 			const { hash } = c.req.valid("param");
 			const data = await c.req.arrayBuffer();
 			if ((await sha256(new Uint8Array(data))) !== hash)
-				return c.json({ error: "ハッシュが中身と一致しません" }, 400);
+				return c.json(failure("invalid_input", "The hash does not match the data"), 400);
 			await c.get("workspace").putBlob(hash, data);
 			return c.body(null, 204);
 		},
@@ -259,8 +293,8 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 		zValidator("param", z.object({ hash: hashSchema }), onInvalid),
 		async (c) => {
 			const data = await c.get("workspace").blob(c.req.valid("param").hash);
-			if (!data) return c.json({ error: "画像がありません" }, 404);
-			// 直接開いてもスクリプトとして動かないように、種類は返さない
+			if (!data) return c.json(failure("no_file", "The image was not found"), 404);
+			// Do not reveal the type, so that the file cannot run as a script when opened directly
 			return c.body(data, 200, {
 				"Content-Type": "application/octet-stream",
 				"Content-Disposition": "attachment",
@@ -288,18 +322,17 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 	app.all("/mcp", async (c) => {
 		const me = c.get("me");
 		if (me.kind === "browser") {
-			return c.json(
-				{ error: `${ACTOR_HEADER} ヘッダーに識別名（例：claude-code@server1）が必要です` },
-				400,
-			);
+			return c.json(failure("invalid_input", NEEDS_ACTOR), 400);
 		}
 		const { origin } = new URL(c.req.url);
-		return createMcpHandler(() => mcpServer(c.get("workspace"), me, origin)).fetch(c.req.raw);
+		return createMcpHandler(() => mcpServer(c.get("workspace"), me, origin), {
+			maxRequestBodySize: MAX_ITEM_BYTES * 2,
+		}).fetch(c.req.raw);
 	});
 
 	app.get("/api/events", (c) => c.get("platform").connect(c.req.raw));
 
-	app.all("/api/*", (c) => c.json({ error: "この API はありません" }, 404));
+	app.all("/api/*", (c) => c.json({ error: "There is no such API" }, 404));
 
 	app.get("/frame", () => frameResponse());
 
@@ -318,7 +351,7 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 
 	app.onError((error, c) => {
 		console.error(error);
-		return c.json({ error: "サーバーでエラーが起きました" }, 500);
+		return c.json(failure("server_error", "An error occurred on the server"), 500);
 	});
 
 	return app;

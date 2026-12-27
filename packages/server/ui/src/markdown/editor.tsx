@@ -5,6 +5,7 @@ import {
 	indentLess,
 	indentMore,
 	redo,
+	undo as undoChange,
 } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
 import {
@@ -17,7 +18,14 @@ import {
 	type TransactionSpec,
 } from "@codemirror/state";
 import { drawSelection, EditorView, keymap, placeholder } from "@codemirror/view";
-import { locateEdit, makeEdit, separateRegions, type Anchor, type Edit } from "@hikidashi/core";
+import {
+	locateEdit,
+	makeEdit,
+	separateRegions,
+	toLf,
+	type Anchor,
+	type Edit,
+} from "@hikidashi/core";
 import {
 	useEffect,
 	useEffectEvent,
@@ -28,26 +36,35 @@ import {
 	type ReactNode,
 	type Ref,
 } from "react";
+import { BOLD_KEY } from "../bold-key.ts";
 import type { ImageFile } from "../drafts.ts";
 import type { Box } from "../frame-agent.ts";
-import { LinkDialog, linkOf, SelectionButtons, type Link } from "../viewer.tsx";
+import {
+	BatchButton,
+	LinkDialog,
+	linkOf,
+	SelectionButtons,
+	type Link,
+	type Placement,
+} from "../viewer.tsx";
+import { difference, hunks, type Hunk } from "./difference.ts";
 import {
 	unseenProposals,
 	anchorAt,
 	decorations,
-	difference,
-	hunks,
 	localField,
 	locateAnchor,
+	proposalsIn,
 	marksField,
 	setFocus,
 	setLocal,
 	setMarks,
 	setSource,
 	syntaxAt,
-	type Hunk,
+	showEdits,
 	suggestMode,
 } from "./state.ts";
+import { t } from "../i18n.ts";
 import { FormatBar, type FormatActions } from "./format-bar.tsx";
 import {
 	emptyTable,
@@ -61,68 +78,99 @@ import {
 } from "./format.ts";
 import { codeColors, language, type Range } from "./syntax.ts";
 import type { Syntax } from "./syntax.ts";
-import type { ImageSource, Mark } from "./widgets.ts";
+import {
+	activeCell,
+	followCell,
+	resumeCell,
+	type ActiveCell,
+	type ImageSource,
+	type Mark,
+	type PendingCell,
+} from "./widgets.ts";
 import "./markdown.css";
 
 export type MarkdownItem = {
 	id: string;
 	color: number;
 	kind: Mark["kind"];
+	/** A comment without one is on the whole document */
 	anchor?: Anchor;
 	edit?: Edit;
-	/** 差し替えを提案されている画像 */
+	/** The image that a proposal would replace */
 	image?: string;
 	before?: string;
 };
 export type MarkdownHandle = {
 	reveal: (id: string) => void;
-	/** 保存する変更。終わったら、結果に合わせてどれか1つを呼ぶ */
+	/** The changes to save. When done, call exactly one of the callbacks to match the result */
 	beginSave: () => {
 		edits: Edit[];
-		/** 保存した本文を新しい基準にする */
-		saved: () => void;
-		/** 提案にしたので、本文を書き換える前に戻す */
+		/**
+		 * Makes the saved content the new base. next is the content of the new version, or undefined if
+		 * it could not be loaded
+		 */
+		saved: (next: string | undefined, version: number | undefined) => void;
+		/** The edits became proposals, so restore the content to what it was before them */
 		suggested: () => void;
 		failed: () => void;
 	};
 	discard: () => void;
+	/** Whether an IME is composing text, which must not be saved halfway */
+	isComposing: () => boolean;
 	insert: (markup: string) => void;
 };
 type Props = {
 	ref: Ref<MarkdownHandle>;
 	content: string;
+	version: number;
+	/** Whether to highlight what the user types, as it will be after it is saved */
+	showEdits: boolean;
 	readOnly: boolean;
 	canComment: boolean;
-	/** 提案モード。書き換えた行を離れたら onSettled を呼ぶ */
+	/** Suggestion mode. Calls onSettled when the user leaves an edited line */
 	suggesting: boolean;
 	onSettled: () => void;
 	items: MarkdownItem[];
 	active: string | undefined;
 	images: ImageSource;
 	background: string;
-	/** unseen は、変更の内容が本文を見ても分からない提案 */
-	onLocated: (boxes: Record<string, Box>, contentRight: number, unseen: string[]) => void;
+	/** unseen lists the proposals whose changes cannot be seen by looking at the content */
+	onLocated: (placement: Placement) => void;
 	onSelect: (id: string | undefined) => void;
 	onComment: (anchor: Anchor) => void;
+	/** Shows the proposals in the selected range together */
+	onBatch: (ids: string[], box: Box) => void;
 	onDrafts: (hunks: Hunk[]) => void;
+	/** Whether a table cell holds typed text that onDrafts does not include yet */
+	onTyping: (isTyping: boolean) => void;
 	onNotice: (message: string) => void;
+	/** A new version changed the text that the user was editing, and both texts were kept */
+	onOverlap: () => void;
+	/** A new version was merged into unsaved edits. places counts what changed in it */
+	onMerged: (places: number) => void;
 	onSave: () => void;
 	onImage: (file: ImageFile, replaced: string | undefined) => Promise<string | undefined>;
 	children: ReactNode;
 };
 
+const CANNOT_FORMAT = t(
+	"Markdown の決まりで、この範囲にはこの書式を付けられません。範囲を変えるか、前後に空白を入れてください。",
+	"Markdown does not allow this formatting here. Select a different range, or add spaces around it.",
+);
+
 const lock = new Compartment();
 const past = new Compartment();
-const locked = (readOnly: boolean, suggesting: boolean): Extension => [
+const locked = (readOnly: boolean, suggesting: boolean, hasMarks: boolean): Extension => [
 	suggestMode.of(suggesting),
+	showEdits.of(hasMarks),
 	EditorState.readOnly.of(readOnly),
 	EditorView.editable.of(!readOnly),
-	// 書き換えられないときも、文章を選んでコメントできるようにする
+	// Let the user select text and comment on it even when editing is disabled
 	readOnly ? EditorView.contentAttributes.of({ tabindex: "0" }) : [],
 ];
 const fromServer = Annotation.define<boolean>();
-/** 編集中の表のセルを確定する。表を描き直すと、入力中の文字が失われるため */
-const commitCell = (view: EditorView): void => {
+/** Leaves the table cell being edited */
+const blurCell = (view: EditorView): void => {
 	const { activeElement } = document;
 	if (activeElement instanceof HTMLElement && activeElement.closest(".md-table")) {
 		if (view.contentDOM.contains(activeElement)) activeElement.blur();
@@ -130,18 +178,67 @@ const commitCell = (view: EditorView): void => {
 };
 
 export default function MarkdownEditor(props: Props) {
-	const { ref, content, readOnly, items, active, images, suggesting, children } = props;
+	const { ref, content, version, readOnly, items, active, images, suggesting, children } = props;
+	const { showEdits: hasMarks } = props;
 	const host = useRef<HTMLDivElement>(null);
 	const scroller = useRef<HTMLDivElement>(null);
 	const canvas = useRef<HTMLDivElement>(null);
 	const picker = useRef<HTMLInputElement>(null);
 	const view = useRef<EditorView>(null);
-	/** 保存を始めた時点の本文と、その後の書き換え */
-	const saving = useRef<{ base: string; since: ChangeSet }>(null);
+	/** The content when saving started, and the edits made since then */
+	const saving = useRef<{
+		base: string;
+		since: ChangeSet;
+		/** Lines added in suggestion mode, which leave the content once they are recorded */
+		rows: Array<Range & { isInLine: boolean }>;
+	}>(null);
+	/** The newest version merged so far */
+	const newest = useRef(props.version);
 	const latestImages = useRef(images);
 	const [selection, setSelection] = useState<{ range: Range; box: Box }>();
 	const [link, setLink] = useState<Link>();
 	const [received, setReceived] = useState(0);
+	/** Text typed in a table cell that is not in the content yet */
+	const pending = useRef<PendingCell>(undefined);
+	/** The table cell to return to, while the content changes around it */
+	const cellAt = useRef<ActiveCell>(undefined);
+	/** Whether an IME is composing text, and what waits for it to finish */
+	const composing = useRef(false);
+	const waiting = useRef<Array<() => void>>([]);
+	const commitPending = (): void => {
+		if (pending.current) view.current?.dispatch({ changes: pending.current });
+		pending.current = undefined;
+		props.onTyping(false);
+	};
+	const runWaiting = (): void => {
+		composing.current = false;
+		const runs = waiting.current;
+		waiting.current = [];
+		for (const run of runs) run();
+	};
+	/** Puts the text typed in a table cell into the content, and does what was waiting for it */
+	const finishCell = (editor: EditorView): void => {
+		blurCell(editor);
+		if (pending.current) commitPending();
+		runWaiting();
+	};
+	/**
+	 * Changes the content while the user may be typing in a table cell. Redrawing the table would lose
+	 * the typed text and the focus, so commits the text first and returns to the cell afterwards
+	 */
+	const aroundCell = (editor: EditorView, run: () => void): void => {
+		if (composing.current) {
+			waiting.current.push(() => aroundCell(editor, run));
+			return;
+		}
+		const cell = activeCell(editor);
+		blurCell(editor);
+		if (pending.current) commitPending();
+		cellAt.current = cell;
+		run();
+		if (cellAt.current) resumeCell(editor, cellAt.current);
+		cellAt.current = undefined;
+	};
 
 	const measure = useEffectEvent((editor: EditorView): void => {
 		const origin = canvas.current?.getBoundingClientRect();
@@ -159,17 +256,25 @@ export default function MarkdownEditor(props: Props) {
 			const [first, last] = [rects[0], rects.at(-1)];
 			if (first && last) boxes[mark.id] = { ...relative(last), top: relative(first).top };
 			else {
-				// 画面の外の行は、まだ描かれていないので、行の位置で代える
+				// Lines outside the viewport have not been drawn yet, so use the position of the line block
+				// instead
 				const line = editor.lineBlockAt(mark.from);
 				const left = editor.contentDOM.getBoundingClientRect().left;
 				const top = editor.documentTop + line.top;
 				boxes[mark.id] = relative({ left, right: left, top, bottom: top + line.height });
 			}
 		}
+		// Comments on the whole document are shown next to the title
+		const title = editor.lineBlockAt(titleAt(editor.state));
+		const top = editor.documentTop + title.top;
+		const { left } = editor.contentDOM.getBoundingClientRect();
+		for (const { id, kind, anchor } of items)
+			if (kind === "comment" && !anchor)
+				boxes[id] = relative({ left, right: left, top, bottom: top + Math.min(title.height, 40) });
 		const right = editor.contentDOM.getBoundingClientRect().right - origin.left;
-		props.onLocated(boxes, right, unseenProposals(editor.state));
+		props.onLocated({ boxes, contentRight: right, unseen: unseenProposals(editor.state) });
 	});
-	/** 書き換えた行にカーソルがなければ、その書き換えは終わったとみなす */
+	/** If the caret is not on an edited line, treats that edit as finished */
 	const settle = useEffectEvent((): void => {
 		const editor = view.current;
 		if (!editor || !props.suggesting || saving.current || editor.composing) return;
@@ -193,13 +298,14 @@ export default function MarkdownEditor(props: Props) {
 		const native = getSelection();
 		const rects = native?.rangeCount ? native.getRangeAt(0).getClientRects() : undefined;
 		const end = rects?.[rects.length - 1] ?? editor.coordsAtPos(range.to);
-		if (!end || !anchorAt(editor.state, range)) return setSelection(undefined);
+		const isEmpty = !anchorAt(editor.state, range) && proposalsIn(editor.state, range).length < 2;
+		if (!end || isEmpty) return setSelection(undefined);
 		setSelection({
 			range,
 			box: {
 				left: end.left - origin.left,
 				right: end.right - origin.left,
-				top: end.top - origin.top,
+				top: (rects?.[0] ?? end).top - origin.top,
 				bottom: end.bottom - origin.top,
 			},
 		});
@@ -208,6 +314,24 @@ export default function MarkdownEditor(props: Props) {
 		props.onDrafts(hunks(state.field(localField), state.doc.toString())),
 	);
 	const typed = useEffectEvent((): void => props.onSelect(undefined));
+	const typing = useEffectEvent((change: PendingCell | undefined): void => {
+		pending.current = change;
+		props.onTyping(change !== undefined);
+	});
+	const commit = useEffectEvent(commitPending);
+	const isRecording = (at: number): boolean => {
+		const { since, rows = [] } = saving.current ?? {};
+		return rows.some(
+			({ from, to, isInLine }) =>
+				since &&
+				since.mapPos(from, -1) <= at &&
+				// The cell that follows a new one starts where the new one ends
+				(isInLine ? at < since.mapPos(to, 1) : at <= since.mapPos(to, 1)),
+		);
+	};
+	const resume = useEffectEvent((): void => {
+		if (view.current) runWaiting();
+	});
 	const clicked = useEffectEvent((event: MouseEvent): boolean => {
 		const target = event.target instanceof Element ? event.target : undefined;
 		const url = target?.closest<HTMLElement>("[data-url]")?.dataset["url"];
@@ -221,11 +345,34 @@ export default function MarkdownEditor(props: Props) {
 			props.onSelect(isNote ? id : undefined);
 		return false;
 	});
-	/** 書式の選択肢を開いているときは、選択を残したまま、選択肢だけを閉じる */
+	/** If a formatting menu is open, closes only the menu and keeps the selection */
 	const closeMenu = useEffectEvent((): boolean => {
 		const menu = canvas.current?.querySelector<HTMLElement>("[popover]:popover-open");
 		menu?.hidePopover();
 		return menu != null;
+	});
+	/** Makes the range bold, or removes the bold. Returns where the range is afterwards */
+	const bold = useEffectEvent((range: Range): Range => {
+		const editor = view.current;
+		if (!editor) return range;
+		const { state } = editor;
+		const syntax = syntaxAt(state);
+		const { scope } = formatsOf(state, syntax, range);
+		const spec = scope === "none" ? undefined : toggleInline(state, syntax, range, "strong");
+		if (!spec) {
+			props.onNotice(CANNOT_FORMAT);
+			return range;
+		}
+		const { newSelection } = state.update(spec);
+		editor.dispatch(editor.hasFocus ? spec : { ...spec, selection: undefined });
+		return newSelection.main;
+	});
+	const boldSelection = useEffectEvent((): boolean => {
+		const editor = view.current;
+		if (!editor?.hasFocus || editor.state.readOnly) return false;
+		const { main } = editor.state.selection;
+		if (!main.empty) bold(main);
+		return !main.empty;
 	});
 	const saveKey = useEffectEvent((): boolean => {
 		props.onSave();
@@ -239,7 +386,7 @@ export default function MarkdownEditor(props: Props) {
 			if (markup === undefined) return;
 			const from = Math.min(at ?? editor.state.selection.main.head, editor.state.doc.length);
 			const line = editor.state.doc.lineAt(from);
-			// 文の途中では、その段落のすぐ後に加える
+			// In the middle of text, insert right after the paragraph
 			const insert = line.text.trim() === "" ? markup : `\n\n${markup}`;
 			editor.dispatch({ changes: { from: line.to, insert }, userEvent: "input.paste" });
 		});
@@ -254,23 +401,53 @@ export default function MarkdownEditor(props: Props) {
 				editor.dispatch({ effects: setSource.of(from), selection: { anchor: from } });
 			},
 			onSelection: (range: Range | undefined): void => showSelection(range),
-			// 確定したセルの内容が画面に伝わってから保存する
+			// Save after the contents of the committed cell have reached the UI
 			onSave: (): void => void setTimeout(saveKey),
+			onTyping: (change: PendingCell | undefined): void => typing(change),
+			// If the table is removed during a composition, its end is not reported
+			onLeave: (): void => void setTimeout(resume),
+			isRecording,
+			onCommit: (): void => commit(),
+			onBold: (range: Range): Range => bold(range),
+			onHistory: (step: "undo" | "redo", at: number): number | undefined => {
+				const { current } = view;
+				let next: number | undefined;
+				if (!current) return next;
+				(step === "undo" ? undoChange : redo)({
+					state: current.state,
+					dispatch: (change) => {
+						const position = change.changes.mapPos(at, 1);
+						next = position;
+						// The change selects the place where the caret used to be and scrolls to it, which can
+						// be far from the table, so put the caret at the table and stay where we are
+						const stay = current.scrollSnapshot().map(change.changes);
+						current.dispatch([
+							change,
+							change.state.update({ selection: { anchor: position }, effects: stay ?? [] }),
+						]);
+					},
+				});
+				return next;
+			},
 		};
 		const editor = new EditorView({
 			parent: host.current,
 			state: EditorState.create({
 				doc: content,
 				extensions: [
-					// 改行の文字を変えず、位置を元の本文と一致させる
+					// Keep line break characters unchanged so that positions match the original content
 					EditorState.lineSeparator.of("\n"),
-					lock.of(locked(readOnly, props.suggesting)),
+					EditorView.clipboardInputFilter.of(toLf),
+					lock.of(locked(readOnly, props.suggesting, props.showEdits)),
 					indentUnit.of("  "),
 					past.of(history()),
 					drawSelection(),
-					placeholder("ここに文章を書く"),
+					placeholder(t("ここに文章を書く", "Write here")),
 					EditorView.lineWrapping,
-					EditorView.contentAttributes.of({ "aria-label": "本文", spellcheck: "false" }),
+					EditorView.contentAttributes.of({
+						"aria-label": t("本文", "Content"),
+						spellcheck: "false",
+					}),
 					keymap.of([
 						{ key: "Mod-s", run: () => saveKey(), preventDefault: true },
 						{ key: "Mod-Shift-z", run: redo },
@@ -286,6 +463,7 @@ export default function MarkdownEditor(props: Props) {
 					EditorView.domEventHandlers({
 						click: (event) => clicked(event),
 						focusout: () => void setTimeout(settle),
+						[BOLD_KEY]: () => boldSelection(),
 						paste: (event) => takeImage(event.clipboardData?.files[0]),
 						drop: (event, target) => {
 							const at = target.posAtCoords({ x: event.clientX, y: event.clientY });
@@ -295,6 +473,14 @@ export default function MarkdownEditor(props: Props) {
 					EditorView.updateListener.of((update) => {
 						const { state } = update;
 						if (update.docChanged) {
+							const { changes } = update;
+							if (cellAt.current) cellAt.current = followCell(cellAt.current, changes);
+							if (pending.current) {
+								const { from, to, insert } = pending.current;
+								const start = changes.mapPos(from, 1);
+								const end = Math.max(start, changes.mapPos(to, -1));
+								pending.current = { from: start, to: end, insert };
+							}
 							if (saving.current)
 								saving.current.since = saving.current.since.compose(update.changes);
 							if (!update.transactions.some((tr) => tr.annotation(fromServer))) typed();
@@ -319,55 +505,66 @@ export default function MarkdownEditor(props: Props) {
 			}),
 		});
 		view.current = editor;
+		editor.contentDOM.addEventListener("compositionstart", () => {
+			composing.current = true;
+		});
+		// The composed text reaches the cell first
+		editor.contentDOM.addEventListener("compositionend", () => setTimeout(resume));
 		if (content === "" && !readOnly) editor.focus();
 		return () => {
 			editor.destroy();
 			view.current = null;
 		};
-		// 本文の更新は下の effect で差分として反映するので、作り直さない
+		// The effect below applies content updates as diffs, so do not recreate the editor
 		// oxlint-disable-next-line react-hooks/exhaustive-deps
 	}, []);
 	useEffect(() => {
-		view.current?.dispatch({ effects: lock.reconfigure(locked(readOnly, suggesting)) });
-	}, [readOnly, suggesting]);
+		view.current?.dispatch({ effects: lock.reconfigure(locked(readOnly, suggesting, hasMarks)) });
+	}, [readOnly, suggesting, hasMarks]);
 
-	// 記録している間に終わった書き換えも、続けて記録する
+	// Go on to record any edits that were finished while recording
 	useEffect(() => settle(), [received]);
 
-	// 新しい版が届いたら、保存していない書き換えを残したまま取り込む
-	const onOverlap = useEffectEvent(() =>
-		props.onNotice(
-			"書き換えている箇所に、新しい版の変更が重なりました。両方を残したので、見直してください。",
-		),
-	);
-	useEffect(() => {
+	// When a new version arrives, merge it in while keeping unsaved edits
+	const applyNext = (next: string): void => {
 		const editor = view.current;
-		if (!editor || saving.current) return;
+		if (!editor) return;
+		if (editor.state.field(localField).base === next) return;
+		aroundCell(editor, () => mergeNext(editor, next));
+	};
+	const mergeNext = (editor: EditorView, next: string): void => {
 		const { base } = editor.state.field(localField);
-		if (base === content) return;
-		commitCell(editor);
+		if (base === next) return;
 		const { changes: local } = editor.state.field(localField);
-		const remote = difference(base, content);
+		const remote = difference(base, next);
 		let overlaps = false;
 		local.iterChangedRanges((from, to) => {
 			if (remote.touchesRange(from, to) !== false) overlaps = true;
 		});
 		editor.dispatch({
 			changes: remote.map(local),
-			effects: setLocal.of({ base: content, changes: local.map(remote, true) }),
+			effects: setLocal.of({ base: next, changes: local.map(remote, true) }),
 			annotations: [fromServer.of(true), Transaction.addToHistory.of(false)],
 		});
-		if (overlaps) onOverlap();
-	}, [content, received]);
+		if (overlaps) props.onOverlap();
+		else if (!local.empty) props.onMerged(hunks({ base, changes: remote }, next).length);
+	};
+	const merge = useEffectEvent(applyNext);
+	useEffect(() => {
+		// Merging the content from before the save would remove what was just saved, and move the caret
+		if (saving.current || version < newest.current) return;
+		newest.current = version;
+		merge(content);
+	}, [content, version, received]);
 
 	useEffect(() => {
 		const editor = view.current;
 		if (!editor) return;
 		latestImages.current = images;
-		const { state } = editor;
-		const syntax = syntaxAt(state);
-		const { base, changes } = state.field(localField);
-		const marks = items.flatMap((item): Mark[] => {
+		const place = (item: MarkdownItem): Mark[] => {
+			const { state } = editor;
+			const syntax = syntaxAt(state);
+			const { base, changes } = state.field(localField);
 			const { id, color, kind, before } = item;
 			const mark = {
 				id,
@@ -390,105 +587,149 @@ export default function MarkdownEditor(props: Props) {
 				? syntax.spans.find((s) => s.kind === "image" && s.ref === item.image)
 				: item.anchor && locateAnchor(syntax, item.anchor);
 			return range ? [{ ...mark, from: range.from, to: range.to }] : [];
-		});
-		// 表のセルを編集している間は、終わってから印を更新する
-		const { activeElement } = document;
-		const isInCell =
-			activeElement?.closest(".md-table") && editor.contentDOM.contains(activeElement);
-		const apply = (): void => {
-			if (view.current === editor) editor.dispatch({ effects: setMarks.of(marks) });
 		};
-		if (!isInCell) return apply();
-		const later = (): void => queueMicrotask(apply);
-		activeElement?.addEventListener("blur", later, { once: true });
-		return () => activeElement?.removeEventListener("blur", later);
+		const isInsertion = (m: Mark): boolean => m.kind === "proposal" && m.from === m.to;
+		let isStopped = false;
+		// Find the positions at the moment of applying, because the content may change while waiting
+		const apply = (): void => {
+			if (isStopped || view.current !== editor) return;
+			const { activeElement } = document;
+			// While a table cell is being edited, wait until it is finished before updating the marks.
+			// The focus may also have moved on to another cell
+			if (
+				activeElement?.closest(".md-table td, .md-table th") &&
+				editor.contentDOM.contains(activeElement)
+			) {
+				activeElement.addEventListener("blur", () => setTimeout(apply), { once: true });
+				return;
+			}
+			const marks = items.flatMap(place);
+			// Of the insertions at the same position, the newest one comes first when approved as well
+			const ordered = [
+				...marks.filter((m) => !isInsertion(m)),
+				...marks.filter(isInsertion).toReversed(),
+			];
+			editor.dispatch({ effects: setMarks.of(ordered) });
+		};
+		apply();
+		return () => {
+			isStopped = true;
+		};
 	}, [items, active, images, content, received]);
 
 	useImperativeHandle(ref, () => ({
 		reveal: (id) => {
 			const editor = view.current;
 			const mark = editor?.state.field(marksField).find((m) => m.id === id);
-			if (editor && mark)
-				editor.dispatch({ effects: EditorView.scrollIntoView(mark.from, { y: "center" }) });
+			const isWhole = items.some((i) => i.id === id && i.kind === "comment" && !i.anchor);
+			const at = editor && isWhole ? titleAt(editor.state) : mark?.from;
+			if (editor && at !== undefined)
+				editor.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) });
 		},
 		beginSave: () => {
 			const editor = view.current;
-			if (!editor) throw new Error("本文が表示されていません");
-			commitCell(editor);
+			if (!editor) throw new Error(t("本文が表示されていません", "The content is not shown"));
+			// In edit mode, let the user go on typing in the cell. In suggestion mode, the typed text
+			// moves into a proposal, which is shown only after the user leaves the cell
+			const cell = suggesting || composing.current ? undefined : activeCell(editor);
+			finishCell(editor);
 			const { state } = editor;
 			const local = state.field(localField);
-			const edits = hunks(local, state.doc.toString()).map((h) =>
+			const rows: Array<Range & { isInLine: boolean }> = [];
+			if (suggesting)
+				local.changes.iterChanges((_fromA, _toA, from, to, text) => {
+					// Such as a row, or the cell of a new column
+					if (text.lines > 1 || /(?<!\\)\|/.test(text.toString()))
+						rows.push({ from, to, isInLine: text.lines === 1 });
+				});
+			const edits = hunks(local, state.doc.toString(), suggesting).map((h) =>
 				makeEdit(local.base, h.from, h.to, h.after),
 			);
-			saving.current = { base: state.doc.toString(), since: ChangeSet.empty(state.doc.length) };
+			const since = ChangeSet.empty(state.doc.length);
+			saving.current = { base: state.doc.toString(), since, rows };
+			if (cell) resumeCell(editor, cell);
 			const finish = (): void => {
 				saving.current = null;
 				setReceived((n) => n + 1);
 			};
 			return {
 				edits,
-				saved: () => {
-					if (saving.current) {
-						const { base, since } = saving.current;
-						editor.dispatch({ effects: setLocal.of({ base, changes: since }) });
-					}
-					finish();
-				},
-				suggested: () => {
-					if (saving.current) {
-						const { since } = saving.current;
-						const undo = local.changes.invert(textOf(local.base));
-						editor.dispatch({
-							changes: undo.map(since),
-							effects: setLocal.of({ base: local.base, changes: since.map(undo, true) }),
-							annotations: [fromServer.of(true), Transaction.addToHistory.of(false)],
-						});
-						// 記録した書き換えは本文から取り除いたので、取り消しの対象からも外す
-						editor.dispatch({ effects: past.reconfigure([]) });
-						editor.dispatch({ effects: past.reconfigure(history()) });
-					}
-					finish();
-				},
+				saved: (next, number) =>
+					aroundCell(editor, () => {
+						newest.current = Math.max(newest.current, number ?? 0);
+						if (saving.current) {
+							const { base, since } = saving.current;
+							editor.dispatch({ effects: setLocal.of({ base, changes: since }) });
+						}
+						finish();
+						if (next !== undefined) mergeNext(editor, next);
+					}),
+				suggested: () =>
+					aroundCell(editor, () => {
+						if (saving.current) {
+							const { since } = saving.current;
+							const undo = local.changes.invert(textOf(local.base));
+							editor.dispatch({
+								changes: undo.map(since),
+								effects: setLocal.of({ base: local.base, changes: since.map(undo, true) }),
+								annotations: [fromServer.of(true), Transaction.addToHistory.of(false)],
+							});
+							// The recorded edits were removed from the content, so remove them from the undo
+							// history as well
+							editor.dispatch({ effects: past.reconfigure([]) });
+							editor.dispatch({ effects: past.reconfigure(history()) });
+						}
+						finish();
+					}),
 				failed: finish,
 			};
 		},
 		discard: () => {
 			const editor = view.current;
 			if (!editor) return;
-			commitCell(editor);
+			finishCell(editor);
 			const { base, changes } = editor.state.field(localField);
 			editor.dispatch({
 				changes: changes.invert(textOf(base)),
 				effects: setLocal.of({ base, changes: ChangeSet.empty(base.length) }),
 			});
 		},
+		isComposing: () => composing.current || view.current?.composing === true,
 		insert: (markup) => {
 			const editor = view.current;
 			editor?.dispatch(editor.state.replaceSelection(markup));
 		},
 	}));
 
+	// The content can become shorter before the selection is measured again
+	const length = view.current?.state.doc.length ?? 0;
+	const chosen =
+		selection && selection.range.from < length
+			? {
+					box: selection.box,
+					range: { from: selection.range.from, to: Math.min(selection.range.to, length) },
+				}
+			: undefined;
+	const hasText = chosen && view.current && anchorAt(view.current.state, chosen.range);
+	const chosenIds = chosen && view.current ? proposalsIn(view.current.state, chosen.range) : [];
 	const image =
-		selection &&
+		chosen &&
 		view.current &&
 		syntaxAt(view.current.state).spans.find(
-			(s) => s.kind === "image" && s.from === selection.range.from && s.to === selection.range.to,
+			(s) => s.kind === "image" && s.from === chosen.range.from && s.to === chosen.range.to,
 		);
 	const formats =
-		selection && view.current && !readOnly
-			? formatsOf(view.current.state, syntaxAt(view.current.state), selection.range)
+		chosen && view.current && !readOnly
+			? formatsOf(view.current.state, syntaxAt(view.current.state), chosen.range)
 			: undefined;
 	const format = (
 		make: (state: EditorState, syntax: Syntax, range: Range) => TransactionSpec | undefined,
 	): void => {
 		const editor = view.current;
-		if (!editor || !selection) return;
-		const spec = make(editor.state, syntaxAt(editor.state), selection.range);
-		if (!spec)
-			return props.onNotice(
-				"Markdown の決まりで、この範囲にはこの書式を付けられません。範囲を変えるか、前後に空白を入れてください。",
-			);
-		// 表のセルを選んでいるときは、選択が本文の側にない
+		if (!editor || !chosen) return;
+		const spec = make(editor.state, syntaxAt(editor.state), chosen.range);
+		if (!spec) return props.onNotice(CANNOT_FORMAT);
+		// When a table cell is selected, the selection is not in the editor itself
 		if (formats?.scope === "inline") {
 			editor.dispatch({ ...spec, selection: undefined });
 			setSelection(undefined);
@@ -499,9 +740,9 @@ export default function MarkdownEditor(props: Props) {
 	};
 	const insertBlock = (text: string): number | undefined => {
 		const editor = view.current;
-		if (!editor || !selection) return undefined;
+		if (!editor || !chosen) return undefined;
 		const { state } = editor;
-		const { spec, at } = insertAfter(state, syntaxAt(state), selection.range, text);
+		const { spec, at } = insertAfter(state, syntaxAt(state), chosen.range, text);
 		editor.focus();
 		editor.dispatch({
 			...spec,
@@ -527,13 +768,14 @@ export default function MarkdownEditor(props: Props) {
 				table?.querySelector<HTMLElement>("th")?.focus();
 				return table !== undefined;
 			};
-			// 画面の外に加えたときは、移動して描かれるのを待つ
+			// If it was added outside the viewport, wait for the editor to scroll there and draw it
 			if (!focusCell()) requestAnimationFrame(focusCell);
 		},
 	};
 	return (
 		<div
 			ref={scroller}
+			data-scroller
 			className="md-scroller relative min-h-0 flex-1 overflow-y-auto"
 			style={{ backgroundColor: props.background }}
 			data-ink={isDark(props.background) ? "light" : "dark"}
@@ -541,25 +783,39 @@ export default function MarkdownEditor(props: Props) {
 			<div ref={canvas} className="relative min-h-full">
 				<div ref={host} className="md-page" />
 				{children}
-				{selection && (
+				{chosen && (
 					<SelectionButtons
-						box={selection.box}
+						box={chosen.box}
 						before={
 							formats && formats.scope !== "none" && <FormatBar formats={formats} {...actions} />
 						}
 					>
-						<button
-							type="button"
-							className="btn btn-primary btn-sm shadow-md"
-							onMouseDown={(event) => event.preventDefault()}
+						<BatchButton
+							ids={chosenIds}
 							onClick={() => {
-								const anchor = view.current && anchorAt(view.current.state, selection.range);
+								if (view.current) finishCell(view.current);
+								// A key pressed while the card is open must not replace the selected text
+								view.current?.contentDOM.blur();
 								setSelection(undefined);
-								if (anchor) props.onComment(anchor);
+								props.onBatch(chosenIds, chosen.box);
 							}}
-						>
-							コメントする
-						</button>
+						/>
+						{hasText && (
+							<button
+								type="button"
+								className="btn btn-primary btn-sm shadow-md"
+								onMouseDown={(event) => event.preventDefault()}
+								onClick={() => {
+									// Typing the comment must not replace the text that is still selected in a cell
+									if (view.current) finishCell(view.current);
+									const anchor = view.current && anchorAt(view.current.state, chosen.range);
+									setSelection(undefined);
+									if (anchor) props.onComment(anchor);
+								}}
+							>
+								{t("コメントする", "Comment")}
+							</button>
+						)}
 						{image?.kind === "image" && !readOnly && (
 							<button
 								type="button"
@@ -567,7 +823,7 @@ export default function MarkdownEditor(props: Props) {
 								onMouseDown={(event) => event.preventDefault()}
 								onClick={() => picker.current?.click()}
 							>
-								画像を差し替える
+								{t("画像を差し替える", "Replace image")}
 							</button>
 						)}
 					</SelectionButtons>
@@ -576,14 +832,14 @@ export default function MarkdownEditor(props: Props) {
 					ref={picker}
 					type="file"
 					accept="image/*"
-					aria-label="新しい画像"
+					aria-label={t("新しい画像", "New image")}
 					className="hidden"
 					onChange={async (event) => {
 						const [file] = event.target.files ?? [];
 						event.target.value = "";
 						if (!file) return;
 						if (image?.kind !== "image") {
-							takeImage(file, selection?.range.to);
+							takeImage(file, chosen?.range.to);
 							return;
 						}
 						const data = await file.arrayBuffer();
@@ -596,10 +852,14 @@ export default function MarkdownEditor(props: Props) {
 	);
 }
 
+/** Position of the first heading, or the start of the document if there is none */
+const titleAt = (state: EditorState): number =>
+	syntaxAt(state).lines.find((l) => /md-h\d/.test(l.class))?.from ?? 0;
+
 const textOf = (source: string) =>
 	EditorState.create({ doc: source, extensions: EditorState.lineSeparator.of("\n") }).doc;
 
-/** 背景の明るさに合わせて、文字の色を決める */
+/** Chooses the text color to suit the brightness of the background */
 function isDark(color: string): boolean {
 	const [r = 0, g = 0, b = 0] = [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16));
 	return r * 0.299 + g * 0.587 + b * 0.114 < 140;

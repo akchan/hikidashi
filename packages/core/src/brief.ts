@@ -1,15 +1,26 @@
-// get_status の結果を、AI が次の作業に使う項目だけにする。画面と CLI は元の形のまま使う
+// Reduces the get_status result to the fields an AI needs for its next step. The UI and the CLI use
+// the original form
 import { locateEdit, occurrences, type Located } from "./locate.ts";
 import { lineCounter } from "./plan.ts";
-import type { Anchor, Comment, DocumentStatus, Edit, Proposal } from "./schema.ts";
+import {
+	UNTITLED,
+	type Anchor,
+	type Comment,
+	type DocumentStatus,
+	type Edit,
+	type Proposal,
+} from "./schema.ts";
 
-type Context = { prefix?: string; suffix?: string };
+/** Text right before and after the target */
+type Context = { before?: string; after?: string };
 type Place = { line?: number } & Context;
 export type BriefProposal = Place & {
 	id: string;
 	status?: "approved" | "rejected";
-	before?: string;
-	after?: string;
+	/** The target is no longer in the content, so the proposal cannot be approved */
+	stale?: true;
+	old_text?: string;
+	new_text?: string;
 	images?: string[];
 	reason?: string;
 	author: string;
@@ -17,7 +28,7 @@ export type BriefProposal = Place & {
 export type BriefComment = Context & {
 	id: string;
 	quote?: string;
-	/** 引用ではなく図や表に付けたときの、対象の名前 */
+	/** Name of the target when the comment is on a figure or table instead of a quote */
 	target?: string;
 	body: string;
 	author: string;
@@ -28,23 +39,26 @@ export type BriefStatus = {
 	title: string;
 	format: string;
 	version: number;
-	lastPushedVersion: number;
-	humanEdits?: Array<Place & { version: number; before?: string; after?: string }>;
-	openComments?: BriefComment[];
-	pendingProposals?: BriefProposal[];
-	decidedProposals?: BriefProposal[];
+	last_pushed_version: number;
+	human_edits?: Array<Place & { version: number; old_text?: string; new_text?: string }>;
+	open_comments?: BriefComment[];
+	pending_proposals?: BriefProposal[];
+	decided_proposals?: BriefProposal[];
 };
 
-const contextOf = ({ prefix, suffix }: Context): Context => ({
-	...(prefix ? { prefix } : {}),
-	...(suffix ? { suffix } : {}),
+const contextOf = ({ prefix, suffix }: { prefix: string; suffix: string }): Context => ({
+	...(prefix ? { before: prefix } : {}),
+	...(suffix ? { after: suffix } : {}),
 });
 const some = <K extends string, T>(key: K, list: T[]): { [P in K]?: T[] } =>
 	(list.length > 0 ? { [key]: list } : {}) as { [P in K]?: T[] };
 
-/** 近くの別の箇所も変わっていることがあるので、前後の文を短くしながら探す */
-function locate(content: string, edit: Edit): Located | undefined {
-	for (const size of [500, 16, 8, 4]) {
+/**
+ * Nearby text may have changed as well, so search with progressively shorter surrounding text.
+ * isExact finds a place only if approving the proposal would find it too
+ */
+function locate(content: string, edit: Edit, isExact: boolean): Located | undefined {
+	for (const size of isExact ? [Infinity] : [500, 16, 8, 4]) {
 		const [prefix, suffix] = [edit.prefix.slice(-size), edit.suffix.slice(0, size)];
 		const at = locateEdit(content, { ...edit, prefix, suffix });
 		if ("start" in at) return at;
@@ -52,17 +66,20 @@ function locate(content: string, edit: Edit): Located | undefined {
 	return undefined;
 }
 
-/** countQuote は、引用が表示される文章の中に何か所あるかを返す */
+/** countQuote returns how many times a quote appears in the displayed text */
 export function briefStatus(
 	{ document, ...status }: DocumentStatus,
 	content: string,
 	countQuote: (quote: string) => number,
 ): BriefStatus {
 	const lineOf = lineCounter(content);
-	/** 今の本文での場所。行と文で1か所に決まらないときだけ、前後の文も付ける */
-	const place = (edit: Edit, isApplied: boolean): Place => {
+	/**
+	 * Location in the current content. The surrounding text is included only when the line and the
+	 * text do not identify a single place
+	 */
+	const place = (edit: Edit, isApplied: boolean, isExact = false): Place => {
 		const text = isApplied ? edit.after : edit.before;
-		const at = locate(content, { ...edit, before: text });
+		const at = locate(content, { ...edit, before: text }, isExact);
 		if (!at) return contextOf(edit);
 		const from = content.lastIndexOf("\n", at.start - 1) + 1;
 		const end = content.indexOf("\n", at.end);
@@ -70,15 +87,18 @@ export function briefStatus(
 		const isClear = occurrences(lines, text).length === 1;
 		return { line: lineOf(at.start), ...(isClear ? {} : contextOf(edit)) };
 	};
-	const change = (edit: Edit, isApplied: boolean) => ({
-		...place(edit, isApplied),
-		before: edit.before,
-		after: edit.after,
+	const change = (edit: Edit, isApplied: boolean, isExact = false) => ({
+		...place(edit, isApplied, isExact),
+		old_text: edit.before,
+		new_text: edit.after,
 	});
 	const proposal = (p: Proposal): BriefProposal => ({
 		id: p.id,
 		...(p.status === "pending" ? {} : { status: p.status }),
-		...(p.edit ? change(p.edit, p.status === "approved") : {}),
+		...(p.edit ? change(p.edit, p.status === "approved", p.status === "pending") : {}),
+		...(p.status === "pending" && p.edit && "matches" in locateEdit(content, p.edit)
+			? { stale: true as const }
+			: {}),
 		...some(
 			"images",
 			p.assets.map((a) => a.ref),
@@ -99,24 +119,24 @@ export function briefStatus(
 		author: c.author,
 		...some(
 			"replies",
-			c.replies.map(({ author, body }) => ({ author, body })),
+			c.replies.map((r) => ({ author: r.author, body: r.body })),
 		),
 	});
 	return {
 		id: document.id,
-		title: document.title,
+		title: document.title || UNTITLED,
 		format: document.format,
 		version: document.latestVersion,
-		lastPushedVersion: status.lastPushedVersion,
+		last_pushed_version: status.lastPushedVersion,
 		...some(
-			"humanEdits",
-			// 画像だけを替えた版は、文の変更がない
+			"human_edits",
+			// A version that only replaced images has no text changes
 			status.humanEdits.flatMap(({ version, edits }) =>
 				edits.length === 0 ? [{ version }] : edits.map((e) => ({ version, ...change(e, true) })),
 			),
 		),
-		...some("openComments", status.openComments.map(comment)),
-		...some("pendingProposals", status.pendingProposals.map(proposal)),
-		...some("decidedProposals", status.decidedProposals.map(proposal)),
+		...some("open_comments", status.openComments.map(comment)),
+		...some("pending_proposals", status.pendingProposals.map(proposal)),
+		...some("decided_proposals", status.decidedProposals.map(proposal)),
 	};
 }

@@ -11,7 +11,7 @@ const jwks = teamDomain
 
 export default {
 	async fetch(request): Promise<Response> {
-		// 設定がなければ全リクエストを拒否する（DESIGN.md 8章）
+		// Reject every request if the settings are missing
 		if (!jwks || !audience) {
 			return Response.json({ error: "access is not configured" }, { status: 500 });
 		}
@@ -34,7 +34,7 @@ export default {
 				claims: Object.keys(payload).toSorted(),
 				type: payload["type"],
 				hasEmail: typeof payload["email"] === "string",
-				// ブラウザのログインには付かず、Managed OAuth のときだけ付く
+				// Present only with Managed OAuth, not with a browser login
 				oauth: payload["oauth"] ?? null,
 				iat: payload.iat,
 				exp: payload.exp,

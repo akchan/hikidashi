@@ -2,4 +2,7 @@
 node_modules/
 .playwright-mcp/
 .env*
+/AGENTS.md
+/_site/
+/docs/
 /spikes/samples/

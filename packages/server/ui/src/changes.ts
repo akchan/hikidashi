@@ -8,7 +8,7 @@ import {
 import { visibleLines } from "@hikidashi/core/html";
 import { diffArrays } from "diff";
 
-/** 最後の push とそのあとの操作で、前の版から変わったところ */
+/** What the last push and the operations after it changed from the previous version */
 export type Change = {
 	id: string;
 	author: string;
@@ -19,18 +19,14 @@ export type Change = {
 };
 type Pair = { before: string; after: string; previous: string; next: string };
 
-export async function linesOf(content: string, format: DocumentFormat): Promise<string[]> {
+async function linesOf(content: string, format: DocumentFormat): Promise<string[]> {
 	if (format === "html") return visibleLines(content);
 	const { markdownToHtml } = await import("@hikidashi/core/markdown");
 	return visibleLines(markdownToHtml(content));
 }
 
-/** 見える文章を行ごとに比べ、変わったところを組にして返す */
-export async function compare(
-	before: string,
-	after: string,
-	format: DocumentFormat,
-): Promise<Pair[]> {
+/** Compares the visible text line by line and returns the changed parts in pairs */
+async function compare(before: string, after: string, format: DocumentFormat): Promise<Pair[]> {
 	const pairs: Pair[] = [];
 	let current: Pair | undefined;
 	let previous = "";
@@ -48,7 +44,9 @@ export async function compare(
 	return pairs;
 }
 
-/** 変わった部分だけを引用にする。消えただけのときは、残った前後の文を使う */
+/**
+ * Quotes only the part that changed. If text was only deleted, uses the remaining text around it
+ */
 function anchorOf({ before, after, previous, next }: Pair): Anchor {
 	const { head, tail } = commonEnds(before, after);
 	const end = after.length - tail;
@@ -93,12 +91,15 @@ export async function changesOf(
 	}
 	for (const version of upTo.filter((v) => v.version > (push?.version ?? 0))) {
 		const proposal = detail.proposals.find((p) => p.resultVersion === version.version);
-		// 自分で書き始めた文書では、自分の文章のすべてに色が付いてしまうので、AI の変更だけを示す
+		// An approval that was undone, and the version that undid it, cancel each other out
+		if (version.kind === "undo" || (version.kind === "proposal" && !proposal)) continue;
+		// In a document the user started, all of the user's own text would be colored, so show only the
+		// changes made by an AI
 		if (!push && !proposal) continue;
 		for (const [i, edit] of version.edits.entries()) {
 			changes.push({
 				id: `change-${version.version}-${i}`,
-				// 承認した提案は、提案した AI の変更として示す
+				// Show an approved proposal as a change by the AI that proposed it
 				author: proposal?.author ?? version.actor,
 				mine: proposal?.mine ?? true,
 				before: edit.before,
@@ -112,7 +113,8 @@ export async function changesOf(
 
 async function pairOf(edit: Edit, format: DocumentFormat): Promise<Pair> {
 	const text = async (source: string) => (await linesOf(source, format)).join("");
-	// 前後の文はタグの途中で切れていることがあるので、切れ端を落としてから文章にする
+	// The surrounding text may be cut off in the middle of a tag, so drop the fragments before
+	// converting it to text
 	const [before, after, previous, next] = await Promise.all([
 		text(edit.before),
 		text(edit.after),

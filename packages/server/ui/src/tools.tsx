@@ -1,15 +1,18 @@
-import { useId, useRef, type ReactNode, type Ref } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import type { Draft } from "./drafts.ts";
-import { Change, ErrorNote } from "./parts.tsx";
+import { count as counted, shortcut, t } from "./i18n.ts";
+import { Change, ErrorNote, Modal } from "./parts.tsx";
 import { useStored } from "./stored.ts";
 
 export const tool = "btn btn-ghost btn-xs h-7.5 min-w-7 px-1.5 font-normal";
 const icon = "size-4 fill-none stroke-current";
 
-/** 開いている文書の操作。帯にせず、本文の右上に重ねる */
+/**
+ * Controls for the open document. Placed over the top right of the content instead of in a toolbar
+ */
 export function Tools(props: {
 	version: number;
-	/** 以前の版を見ているときだけ渡す */
+	/** Passed only when viewing an older version */
 	onLatest: (() => void) | undefined;
 	latest: number;
 	onHistory: () => void;
@@ -19,14 +22,16 @@ export function Tools(props: {
 	return (
 		<div
 			role="toolbar"
-			aria-label="この文書の操作"
+			aria-label={t("この文書の操作", "Document tools")}
 			className="flex items-center gap-0.5 rounded-field border border-base-300 bg-base-100 px-1 text-xs shadow-sm"
 		>
 			{onLatest ? (
 				<>
-					<span className="pl-2">版{props.version}を見ています</span>
+					<span className="pl-2">
+						{t(`版${props.version}を見ています`, `Viewing version ${props.version}`)}
+					</span>
 					<button type="button" className={`${tool} underline`} onClick={onLatest}>
-						最新の版{props.latest}に戻る
+						{t(`最新の版${props.latest}に戻る`, `Back to the latest (${props.latest})`)}
 					</button>
 				</>
 			) : (
@@ -35,8 +40,8 @@ export function Tools(props: {
 			<button
 				type="button"
 				className={tool}
-				title={`履歴（版${props.version}）`}
-				aria-label={`履歴（版${props.version}）`}
+				title={t(`履歴（版${props.version}）`, `History (version ${props.version})`)}
+				aria-label={t(`履歴（版${props.version}）`, `History (version ${props.version})`)}
 				onClick={props.onHistory}
 			>
 				<svg viewBox="0 0 16 16" className={icon} aria-hidden="true">
@@ -48,23 +53,20 @@ export function Tools(props: {
 	);
 }
 
-/** 右上のボタンをまとめて畳む。裏に回り込んだ本文を見るために使う */
+/** Folds the buttons at the top right together. Used to see the content behind them */
 export function FoldButton({
 	folded,
-	drafts,
 	onChange,
 }: {
 	folded: boolean;
-	/** 畳んでいる間も、保存していない書き換えがあることを示す */
-	drafts: number;
 	onChange: (folded: boolean) => void;
 }) {
-	const label = folded ? "ボタンを出す" : "ボタンを畳む";
-	const hasDot = folded && drafts > 0;
+	const label = folded ? t("ボタンを出す", "Show buttons") : t("ボタンを畳む", "Hide buttons");
 	return (
 		<button
 			type="button"
-			title={hasDot ? `${label}（保存していない書き換え ${drafts}）` : label}
+			title={label}
+			data-folded={folded || undefined}
 			aria-label={label}
 			aria-expanded={!folded}
 			className={`btn btn-sm relative w-6 border-base-300 bg-base-100 px-0 shadow-sm ${folded ? "opacity-70 hover:opacity-100" : ""}`}
@@ -78,12 +80,11 @@ export function FoldButton({
 					strokeLinejoin="round"
 				/>
 			</svg>
-			{hasDot && <span className="absolute -top-1 -left-1 size-2 rounded-full bg-accent" />}
 		</button>
 	);
 }
 
-/** ボタンのすぐ下に出す選択肢 */
+/** Menu that opens right below its button */
 export function Dropdown({
 	label,
 	align = "right",
@@ -91,7 +92,7 @@ export function Dropdown({
 	children,
 }: {
 	label: string;
-	/** 選択肢の、ボタンとそろえる側 */
+	/** Which side of the menu lines up with the button */
 	align?: "left" | "right";
 	content: ReactNode;
 	children: (id: string) => ReactNode;
@@ -129,9 +130,24 @@ export function Dropdown({
 
 export type WorkMode = "edit" | "suggest" | "view";
 const MODES: Array<[WorkMode, string, string]> = [
-	["edit", "編集", "本文を直接書き換え、新しい版として保存する"],
-	["suggest", "提案", "書き換えを変更履歴として記録する。承認するまで本文は変わらない"],
-	["view", "閲覧", "書き換えずに読む。コメントは付けられる"],
+	[
+		"edit",
+		t("編集", "Edit"),
+		t("本文を直接書き換え、新しい版として保存する", "Change the text and save it as a new version"),
+	],
+	[
+		"suggest",
+		t("提案", "Propose"),
+		t(
+			"書き換えを提案として記録する。承認するまで本文は変わらない",
+			"Record your edits as proposals. The text does not change until they are approved",
+		),
+	],
+	[
+		"view",
+		t("閲覧", "View"),
+		t("書き換えずに読む。コメントは付けられる", "Read without editing. You can still comment"),
+	],
 ];
 
 export function ModePicker({
@@ -144,7 +160,7 @@ export function ModePicker({
 	const name = MODES.find(([value]) => value === mode)?.[1];
 	return (
 		<Dropdown
-			label={`モード：${name}`}
+			label={t(`モード：${name}`, `Mode: ${name}`)}
 			content={
 				<>
 					{name}
@@ -180,12 +196,12 @@ export function ModePicker({
 	);
 }
 
-/** HTML の図や画像を選んで、コメントを付ける */
+/** Picks a figure or image in an HTML document to comment on */
 export const PickButton = ({ active, onClick }: { active: boolean; onClick: () => void }) => (
 	<button
 		type="button"
-		title="図にコメント"
-		aria-label="図にコメント"
+		title={t("図にコメント", "Comment on a figure")}
+		aria-label={t("図にコメント", "Comment on a figure")}
 		aria-pressed={active}
 		className={active ? "btn btn-accent btn-xs h-6.5 min-w-7 px-1.5" : tool}
 		onClick={onClick}
@@ -200,7 +216,21 @@ export const PickButton = ({ active, onClick }: { active: boolean; onClick: () =
 	</button>
 );
 
-/** ツールバーの下に出す知らせ */
+/** Shown at the top right only while there is no connection to the server */
+export const Reconnecting = () => (
+	<div
+		role="status"
+		title={t(
+			"サーバーにつながりません。つながりしだい、最新の内容に更新します。",
+			"The server cannot be reached. The page will update as soon as it can be.",
+		)}
+		className="truncate rounded-field border border-base-300 bg-base-100 px-2.5 text-xs leading-7.5 shadow-sm"
+	>
+		{t("再接続中", "Reconnecting")}
+	</div>
+);
+
+/** Notice shown below the toolbar */
 export const Message = ({ children, live = false }: { children: ReactNode; live?: boolean }) => (
 	<p
 		role={live ? "status" : undefined}
@@ -211,22 +241,22 @@ export const Message = ({ children, live = false }: { children: ReactNode; live?
 );
 
 const PAPERS: Array<[string, string]> = [
-	["#f7f6e9", "生成り"],
-	["#ffffff", "白"],
-	["#eef0f2", "薄い灰"],
-	["#1d1f23", "黒"],
+	["#f7f6e9", t("生成り", "Cream")],
+	["#ffffff", t("白", "White")],
+	["#eef0f2", t("薄い灰", "Light gray")],
+	["#1d1f23", t("黒", "Black")],
 ];
 
-/** Markdown の背景色。このブラウザに覚えておく */
+/** Background color for Markdown. Remembered in this browser */
 export function usePaper(): [string, (color: string) => void] {
 	const [saved, setColor] = useStored("hikidashi:paper");
 	return [/^#[0-9a-f]{6}$/.test(saved) ? saved : "#f7f6e9", setColor];
 }
 
-/** 今の背景色を示すボタン。押すと選択肢を出す */
+/** Button that shows the current background color. Pressing it opens the choices */
 export const PaperButton = (props: { color: string; onChange: (color: string) => void }) => (
 	<Dropdown
-		label="背景の色"
+		label={t("背景の色", "Background color")}
 		content={
 			<span
 				className="size-4 rounded-full border border-base-content/40"
@@ -248,13 +278,13 @@ function PaperPicker({ color, onChange }: { color: string; onChange: (color: str
 		`size-4.5 cursor-pointer rounded-full border border-base-content/25 ${on ? "outline-2 outline-offset-2 outline-base-content/70" : ""}`;
 	return (
 		<fieldset className="flex flex-wrap items-center gap-2">
-			<legend className="float-left">背景</legend>
+			<legend className="float-left">{t("背景", "Background")}</legend>
 			{PAPERS.map(([value, name]) => (
 				<button
 					key={value}
 					type="button"
 					title={name}
-					aria-label={`背景を${name}にする`}
+					aria-label={t(`背景を${name}にする`, `${name} background`)}
 					aria-pressed={value === color}
 					className={ring(value === color)}
 					style={{ backgroundColor: value }}
@@ -262,14 +292,14 @@ function PaperPicker({ color, onChange }: { color: string; onChange: (color: str
 				/>
 			))}
 			<label
-				title="ほかの色"
+				title={t("ほかの色", "Other color")}
 				className={`${ring(isCustom)} relative grid place-items-center overflow-hidden text-[0.6875rem] leading-none`}
 				style={isCustom ? { backgroundColor: color } : {}}
 			>
 				{!isCustom && "＋"}
 				<input
 					type="color"
-					aria-label="背景の色を選ぶ"
+					aria-label={t("背景の色を選ぶ", "Choose a background color")}
 					className="absolute inset-0 cursor-pointer opacity-0"
 					value={color}
 					onChange={(event) => onChange(event.target.value)}
@@ -279,7 +309,7 @@ function PaperPicker({ color, onChange }: { color: string; onChange: (color: str
 	);
 }
 
-/** まだ保存していない書き換え。HTML では、中身も確認できるようにする */
+/** Edits that could not be saved or recorded. For HTML, their details can be viewed as well */
 export function DraftBar({
 	count,
 	suggesting,
@@ -287,73 +317,82 @@ export function DraftBar({
 	outdated,
 	saving,
 	error,
-	saveRef,
-	held,
 	onSave,
-	onOtherKey,
 	onDiscard,
+	onShowLatest,
 }: {
 	count: number;
-	/** 保存せずに、提案として出す */
+	/** Submit the edits as proposals instead of saving them */
 	suggesting: boolean;
 	drafts: Draft[];
 	outdated: boolean;
 	saving: boolean;
 	error: Error | null;
-	saveRef: Ref<HTMLButtonElement>;
-	/** 自動で選ばれた直後で、まだ押せない */
-	held: boolean;
 	onSave: () => void;
-	/** 保存のボタンが選ばれている間に、押す操作ではないキーが打たれた */
-	onOtherKey: () => void;
-	onDiscard: () => void;
+	onDiscard: (() => void) | undefined;
+	/** Given if the edits cannot be saved, because the latest version changed the same text */
+	onShowLatest: (() => void) | undefined;
 }) {
+	const [confirming, setConfirming] = useState(false);
+	const title = suggesting
+		? t("記録できなかった提案", "Proposals not recorded")
+		: t("保存できていない書き換え", "Edits not saved");
 	return (
 		<section
 			className="flex max-h-[60vh] w-72 flex-col gap-2 overflow-y-auto rounded-box border border-accent/50 bg-base-100 px-3 py-2 text-xs shadow-sm"
-			aria-label="保存していない書き換え"
+			aria-label={title}
 		>
-			<div className="flex items-center justify-between gap-1">
+			<div className="flex flex-wrap items-center justify-between gap-1">
 				<h3 className="font-semibold whitespace-nowrap">
-					{suggesting ? "記録できなかった変更" : "保存していない書き換え"} {count}
+					{title} {count}
 				</h3>
-				<span className="flex shrink-0 gap-1">
+				<span className="ml-auto flex shrink-0 gap-1">
+					{onDiscard && (
+						<button
+							type="button"
+							className="btn btn-ghost btn-xs px-1.5 font-normal"
+							disabled={saving}
+							onClick={() => setConfirming(true)}
+						>
+							{t("破棄する", "Discard")}
+						</button>
+					)}
 					<button
 						type="button"
-						className="btn btn-ghost btn-xs px-1.5 font-normal"
-						disabled={saving}
-						onClick={onDiscard}
-					>
-						捨てる
-					</button>
-					<button
-						ref={saveRef}
-						type="button"
-						title="⌘S"
+						title={shortcut("S")}
 						className="btn btn-primary btn-xs px-2"
 						disabled={saving}
-						aria-disabled={held}
 						onClick={onSave}
-						onKeyDown={(event) => {
-							if (event.repeat || (event.key !== "Enter" && event.key !== " ")) onOtherKey();
-						}}
 					>
-						{suggesting ? "もう一度記録する" : "保存する"}
+						{suggesting ? t("もう一度記録する", "Try again") : t("もう一度保存する", "Try again")}
 					</button>
 				</span>
 			</div>
-			{outdated && (
+			{outdated && suggesting && (
 				<p className="leading-relaxed">
-					書き換えている間に新しい版が届きました。
-					{suggesting
-						? "新しい版の同じ箇所への変更として記録します。"
-						: "保存すると、新しい版の同じ箇所に反映します。"}
+					{t(
+						"書き換えている間に新しい版が届きました。新しい版の同じ箇所への提案として記録します。",
+						"A new version arrived while you were editing. Your edits will be recorded as proposals for the same places in it.",
+					)}
 				</p>
 			)}
 			<ErrorNote error={error} />
+			{onShowLatest && (
+				<div className="leading-relaxed">
+					{t(
+						"新しい版で同じ文が変わっています。残したい文章は「内容を見る」からコピーしてください。",
+						"The latest version changed the same text. Copy anything you want to keep from “Show edits”.",
+					)}
+					<button type="button" className="link mt-1 block" onClick={onShowLatest}>
+						{t("保存せずに新しい版を表示する", "Show the latest version without saving")}
+					</button>
+				</div>
+			)}
 			{drafts.length > 0 && (
 				<details>
-					<summary className="cursor-pointer text-base-content/70">内容を見る</summary>
+					<summary className="cursor-pointer text-base-content/70">
+						{t("内容を見る", "Show edits")}
+					</summary>
 					<ul className="mt-2 flex flex-col gap-2">
 						{drafts.map((d) => (
 							<li key={d.key}>
@@ -365,16 +404,50 @@ export function DraftBar({
 											className="size-12 rounded-field border border-base-300 object-contain"
 										/>
 										<span className="wrap-anywhere">
-											{d.before === "" ? "画像を追加" : `${d.before} を差し替え`}
+											{d.before === ""
+												? t("画像を追加", "Image added")
+												: t(`${d.before} を差し替え`, `${d.before} replaced`)}
 										</span>
 									</div>
 								) : (
-									<Change before={d.before} after={d.after} />
+									// Line breaks typed in an HTML document arrive as U+2028
+									<Change
+										before={d.before.replaceAll("\u2028", "\n")}
+										after={d.after.replaceAll("\u2028", "\n")}
+									/>
 								)}
 							</li>
 						))}
 					</ul>
 				</details>
+			)}
+			{confirming && (
+				<Modal
+					title={t("書き換えを破棄しますか？", "Discard your edits?")}
+					onClose={() => setConfirming(false)}
+				>
+					<p className="text-sm leading-relaxed">
+						{t(
+							`${title}${count}件を破棄して、本文を元に戻します。`,
+							`This discards ${counted(count, "edit")} and restores the text.`,
+						)}
+					</p>
+					<div className="modal-action">
+						<button type="button" className="btn btn-ghost" onClick={() => setConfirming(false)}>
+							{t("やめる", "Cancel")}
+						</button>
+						<button
+							type="button"
+							className="btn btn-error"
+							onClick={() => {
+								setConfirming(false);
+								onDiscard?.();
+							}}
+						>
+							{t("書き換えを破棄する", "Discard edits")}
+						</button>
+					</div>
+				</Modal>
 			)}
 		</section>
 	);

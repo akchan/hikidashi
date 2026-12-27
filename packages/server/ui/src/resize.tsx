@@ -7,7 +7,7 @@ export type Resizable = {
 	set: (width: number | undefined) => void;
 };
 
-/** 左右の欄の幅。このブラウザに覚えておく */
+/** Width of the left or right panel. Remembered in this browser */
 export function useWidth(name: string, initial: number, min: number, max: number): Resizable {
 	const key = `hikidashi:${name}`;
 	const clamp = (value: number): number => Math.round(Math.min(max, Math.max(min, value)));
@@ -27,7 +27,10 @@ export function useWidth(name: string, initial: number, min: number, max: number
 	};
 }
 
-/** 欄の境目。ドラッグか左右の矢印キーで幅を変え、ダブルクリックで元の幅に戻す */
+/**
+ * Edge of a panel. Drag it or use the left and right arrow keys to change the width, and
+ * double-click to restore the original width
+ */
 export function ResizeHandle({
 	label,
 	pane,
@@ -35,7 +38,7 @@ export function ResizeHandle({
 }: {
 	label: string;
 	pane: Resizable;
-	/** 欄のどちら側に付けるか */
+	/** Which side of the panel to attach it to */
 	side?: "left" | "right";
 }) {
 	const sign = side === "right" ? 1 : -1;
@@ -62,7 +65,7 @@ export function ResizeHandle({
 			onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
 				if (event.button !== 0) return;
 				event.preventDefault();
-				// 本文の枠の上に出ても、ドラッグを受け取り続ける
+				// Keep receiving the drag even when the pointer moves over the content frame
 				event.currentTarget.setPointerCapture(event.pointerId);
 				setFrom({ x: event.clientX, width });
 			}}

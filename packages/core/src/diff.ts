@@ -1,29 +1,39 @@
-// 変更前後の文から、変わった箇所だけを取り出す。
-// docx-redline-axi（MIT、同じ作者）の tokens.py を移植し、保護する部分とまとめ方を加えたもの。
+// Extracts only the parts that changed between two texts.
+// Ported from tokens.py in docx-redline-axi (MIT, same author), with protected units and different
+// merging rules.
 import type { Edit } from "./schema.ts";
 
 export type SplitMode = NonNullable<Edit["split"]>;
-/** a[start, end) を b[from, to) に置き換える */
+/** Replaces a[start, end) with b[from, to) */
 export type Region = { start: number; end: number; from: number; to: number };
 
-/** これより長い組は、時間がかかりすぎるので前後の同じ部分を除くだけにする */
+/**
+ * Comparing anything longer than this takes too long, so only the common prefix and suffix are
+ * removed
+ */
 const MAX_LENGTH = 20_000;
 const MAX_WORK = 20_000_000;
-const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\uac00-\ud7af]/;
-/** 語、空白の並び、それ以外の1文字。語の中のアポストロフィは語に含める */
+export const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef\uac00-\ud7af]/;
+/**
+ * A word, a run of whitespace, or any other single character. An apostrophe inside a word is part
+ * of the word
+ */
 const WORD = /[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*|\s+|./gsu;
-/** 途中で切ると壊れるので、1つの単位として扱う部分。HTML のタグと文字参照、Markdown のコード、数式、リンク、画像、引用 */
+/**
+ * Parts that would break if split, treated as single units: HTML tags and character references, and
+ * Markdown code, formulas, links, images, and citations
+ */
 const OBJECT =
 	/<!--.*?-->|<\/?[a-z][^>]*>|&#?\w+;|`[^`\n]+`|\$\$.+?\$\$|\$[^$\n]+\$|!?\[[^\]\n]*\]\([^)\n]*\)|\[[@^][^\]\n]*\]/gis;
 
-/** CJK を含む文は1文字ずつ、それ以外は語ごとに比べる */
+/** Compares character by character if any text contains CJK, and word by word otherwise */
 export const resolveSplit = (mode: SplitMode | "cjk", ...texts: string[]): SplitMode =>
 	mode !== "cjk" ? mode : texts.some((t) => CJK.test(t)) ? "char" : "word";
 
 function wordsOf(text: string): string[] {
 	const out: string[] = [];
 	for (const [chunk] of text.matchAll(WORD)) {
-		// 語の間に空白を置かない文字は、1文字を1つの単位にする
+		// In scripts that do not put spaces between words, each character is its own unit
 		if (CJK.test(chunk)) out.push(...chunk.split(new RegExp(`(${CJK.source})`)).filter(Boolean));
 		else out.push(chunk);
 	}
@@ -48,8 +58,9 @@ export function units(text: string, split: SplitMode): string[] {
 type Block = { a: number; b: number; size: number };
 
 /**
- * Ratcliff/Obershelp（gestalt pattern matching）。最も長く一致する部分を探し、その左右で同じことを繰り返す。
- * Python の difflib.SequenceMatcher（autojunk=False）と同じ結果になる。
+ * Ratcliff/Obershelp (gestalt pattern matching). Finds the longest match, then repeats the search
+ * on both sides of it. Produces the same result as Python's difflib.SequenceMatcher with
+ * autojunk=False.
  */
 function matchingBlocks(a: string[], b: string[]): Block[] {
 	const positions = new Map<string, number[]>();
@@ -59,7 +70,8 @@ function matchingBlocks(a: string[], b: string[]): Block[] {
 		else positions.set(unit, [j]);
 	}
 	const places = a.map((unit) => positions.get(unit) ?? []);
-	// lengths[j + 1] は、b の j 番目で終わる一致の長さ。1つ前の行の値だけを使うので、後ろの j から埋める
+	// lengths[j + 1] is the length of the match ending at b[j]. Only values from the previous row are
+	// used, so fill it from the highest j down
 	const lengths = new Int32Array(b.length + 1);
 	let work = 0;
 	const longest = (alo: number, ahi: number, blo: number, bhi: number): Block => {
@@ -74,7 +86,7 @@ function matchingBlocks(a: string[], b: string[]): Block[] {
 				if (j < blo || j >= bhi) continue;
 				const size = (j > blo ? (lengths[j] ?? 0) : 0) + 1;
 				lengths[j + 1] = size;
-				// 同じ長さなら、b の前のほうを選ぶ
+				// For matches of equal length, prefer the one that comes first in b
 				if (size > best.size || (size === best.size && i - size + 1 === best.a)) {
 					best = { a: i - size + 1, b: j - size + 1, size };
 				}
@@ -86,7 +98,8 @@ function matchingBlocks(a: string[], b: string[]): Block[] {
 	};
 	const blocks: Block[] = [];
 	const queue: Array<[number, number, number, number]> = [[0, a.length, 0, b.length]];
-	// 同じ文が何度も続く長い文では比べる回数が増えすぎるので、途中で打ち切る。残りは全体を変更とみなす
+	// A long text that repeats the same sentence needs too many comparisons, so stop partway and
+	// treat everything left as changed
 	for (let range = queue.pop(); range && work < MAX_WORK; range = queue.pop()) {
 		const [alo, ahi, blo, bhi] = range;
 		const found = longest(alo, ahi, blo, bhi);
@@ -98,7 +111,7 @@ function matchingBlocks(a: string[], b: string[]): Block[] {
 	return blocks.sort((x, y) => x.a - y.a);
 }
 
-/** 一致した部分の間を、変わった箇所として返す。位置は単位の番号 */
+/** Returns the gaps between matches as changed regions. Positions are unit indexes */
 export function unitRegions(a: string[], b: string[]): Region[] {
 	const regions: Region[] = [];
 	let [start, from] = [0, 0];
@@ -115,8 +128,10 @@ export function unitRegions(a: string[], b: string[]): Region[] {
 const lengthOf = (r: Region): number => Math.max(r.end - r.start, r.to - r.from);
 
 /**
- * 変更の間に残った短い一致をまとめる。空白だけのときと、空白を含まず両側の変更より短いとき
- *（diff-match-patch の semantic cleanup の条件）。書き直した日本語の文に「の」「が」だけが点々と残るのを防ぐ。
+ * Merges changes separated by a short match, either when the match is only whitespace or when it
+ * contains no whitespace and is shorter than the changes on both sides (the condition used by
+ * semantic cleanup in diff-match-patch). This keeps stray particles such as "の" and "が" from being
+ * left behind in a rewritten Japanese sentence.
  */
 function mergeRegions(text: string, regions: Region[]): Region[] {
 	const out: Region[] = [];
@@ -142,7 +157,10 @@ export function commonEnds(before: string, after: string): { head: number; tail:
 	return { head, tail };
 }
 
-/** 変わった箇所を、文字の位置で返す。char では1文字の違いもまとめずに示す */
+/**
+ * Returns the changed regions as character positions. In "char" mode, even single-character
+ * differences are shown without merging
+ */
 export function diffRegions(before: string, after: string, split: SplitMode = "word"): Region[] {
 	if (before === after) return [];
 	if (before.length + after.length > MAX_LENGTH) {
@@ -165,12 +183,15 @@ export function diffRegions(before: string, after: string, split: SplitMode = "w
 	return split === "word" ? mergeRegions(before, regions) : regions;
 }
 
-/** 数式やリンクのように1つの単位で変わるものを除き、記号が残っているか */
+/**
+ * Whether any markup remains, not counting things that change as a single unit such as formulas and
+ * links
+ */
 const hasMarkup = (text: string): boolean =>
 	units(text, "word").some(
 		(unit) => !(unit.length > 1 && /^[`$![<&]/.test(unit)) && /[*_`~$[\]|\\\n]/.test(unit),
 	);
-/** 見出し、リスト、引用のように、行全体の書式を変える記号 */
+/** Markers that format a whole line, such as headings, lists, and quotes */
 const LINE_MARK = /(?:^|\n)\s*(?:#{1,6}|[-+*>]|\d+[.)])(?:\s|$)/;
 const isWholeLines = (text: string, start: number, end: number): boolean => {
 	const [head, last] = [text[start], text[end - 1]];
@@ -179,7 +200,7 @@ const isWholeLines = (text: string, start: number, end: number): boolean => {
 	return (head === "\n" && endsLine) || (last === "\n" && startsLine);
 };
 
-/** 「**太字**」のように、記号の始まりと終わりがそろっているか */
+/** Whether every opening marker has a matching closing one, as in "**bold**" */
 const isBalanced = (text: string): boolean => {
 	const open: string[] = [];
 	for (const [mark] of text.matchAll(/\*+|_+|~+|`+|\$+|[[\]|\\\n]/g)) {
@@ -199,8 +220,9 @@ const isClean = (text: string, start: number, end: number): boolean => {
 };
 
 /**
- * 1つずつ別に示したり承認したりできる変更に分ける。
- * 記号の片方だけにかかる変更は、もう片方までをまとめる。それでもそろわなければ全体を返す。
+ * Splits the changes into parts that can each be shown and approved separately. A change that
+ * touches only one side of a pair of markers is extended to include the other side. If the markers
+ * still do not balance, the whole text is returned as one region.
  */
 export function separateRegions(before: string, after: string, split?: SplitMode): Region[] {
 	const found: Region[] = [];
@@ -214,4 +236,13 @@ export function separateRegions(before: string, after: string, split?: SplitMode
 		);
 	}
 	return isOpen ? [{ start: 0, end: before.length, from: 0, to: after.length }] : found;
+}
+
+/** Changed parts longer than this are not compared in detail */
+const MAX_DETAIL = 4000;
+/** The parts of an edit that change something, as positions in its before and after */
+export function narrowed({ before, after }: Pick<Edit, "before" | "after">): Region[] {
+	if (before.length + after.length <= MAX_DETAIL) return diffRegions(before, after);
+	const { head, tail } = commonEnds(before, after);
+	return [{ start: head, end: before.length - tail, from: head, to: after.length - tail }];
 }

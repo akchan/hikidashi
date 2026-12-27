@@ -1,7 +1,8 @@
-// Cloudflare Access の Managed OAuth（Device Authorization Grant、RFC 8628）でログインする
+// Logs in through Cloudflare Access Managed OAuth (Device Authorization Grant, RFC 8628)
 import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { connectionError } from "./errors.ts";
 import { readStore, updateStore, withLock, type Config, type Credentials } from "./store.ts";
 
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -33,7 +34,7 @@ async function parse<T>(step: string, response: Response, schema: z.ZodType<T>):
 	try {
 		body = JSON.parse(text);
 	} catch {
-		throw new Error(`${step}に失敗しました（HTTP ${response.status}、JSON 以外の応答）`);
+		throw new Error(`${step} failed (HTTP ${response.status}, the response was not JSON)`);
 	}
 	if (!response.ok) {
 		const { data } = errorSchema.safeParse(body);
@@ -45,7 +46,7 @@ async function parse<T>(step: string, response: Response, schema: z.ZodType<T>):
 class OAuthError extends Error {
 	readonly code: string;
 	constructor(step: string, status: number, code: string, description: string) {
-		super(`${step}に失敗しました（HTTP ${status} ${[code, description].filter(Boolean).join("：")}）`);
+		super(`${step} failed (${[`HTTP ${status}`, code, description].filter(Boolean).join(": ")})`);
 		this.code = code;
 	}
 }
@@ -54,8 +55,12 @@ const post = (url: string, params: Record<string, string>): Promise<Response> =>
 	fetch(url, { method: "POST", body: new URLSearchParams(params) });
 
 async function discover(url: string): Promise<z.infer<typeof metadataSchema>> {
-	const response = await fetch(new URL("/.well-known/oauth-authorization-server", url));
-	return parse("ログイン先の確認", response, metadataSchema);
+	const response = await fetch(new URL("/.well-known/oauth-authorization-server", url)).catch(
+		(error: unknown) => {
+			throw connectionError(url, error instanceof Error ? (error.cause ?? error) : error);
+		},
+	);
+	return parse("Finding the login service", response, metadataSchema);
 }
 
 function toCredentials(
@@ -83,13 +88,13 @@ export async function login(url: string, print: (line: string) => void): Promise
 	const known = (await readStore<Config>("config")).credentials?.[url]?.clientId;
 	const clientId = known ?? (await register(metadata.registration_endpoint));
 	const device = await parse(
-		"ログインの開始",
+		"Starting the login",
 		await post(metadata.device_authorization_endpoint, { client_id: clientId, resource: url }),
 		deviceSchema,
 	);
-	print("手元のブラウザで次の URL を開き、コードを確認して承認してください。");
-	print(`  URL：${device.verification_uri_complete ?? device.verification_uri}`);
-	print(`  コード：${device.user_code}`);
+	print("Open this URL in your browser, check that the code matches, and approve the login.");
+	print(`  URL:  ${device.verification_uri_complete ?? device.verification_uri}`);
+	print(`  Code: ${device.user_code}`);
 
 	let interval = device.interval;
 	const deadline = Date.now() + device.expires_in * 1000;
@@ -97,7 +102,7 @@ export async function login(url: string, print: (line: string) => void): Promise
 		await sleep(interval * 1000);
 		try {
 			const token = await parse(
-				"ログイン",
+				"Logging in",
 				await post(metadata.token_endpoint, {
 					client_id: clientId,
 					grant_type: DEVICE_GRANT,
@@ -113,7 +118,7 @@ export async function login(url: string, print: (line: string) => void): Promise
 			else if (error.code !== "authorization_pending") throw error;
 		}
 	}
-	throw new Error("コードの有効期限が切れました。もう一度 login を実行してください");
+	throw new Error("The code has expired. Run login again");
 }
 
 async function register(endpoint: string): Promise<string> {
@@ -125,29 +130,32 @@ async function register(endpoint: string): Promise<string> {
 			token_endpoint_auth_method: "none",
 			grant_types: ["authorization_code", DEVICE_GRANT, "refresh_token"],
 			response_types: ["code"],
-			// 使わないが、Access の登録では必須
+			// Unused, but Access requires it for registration
 			redirect_uris: ["http://127.0.0.1/callback"],
 		}),
 	});
-	return (await parse("クライアントの登録", response, z.object({ client_id: z.string() }))).client_id;
+	return (await parse("Registering the client", response, z.object({ client_id: z.string() }))).client_id;
 }
 
-/** 使えるアクセストークンを返す。期限が近ければ更新する。未ログインなら undefined */
+/**
+ * Returns a usable access token, refreshing it if it is about to expire. Returns undefined if not
+ * logged in
+ */
 export async function accessToken(url: string, rejected?: string): Promise<string | undefined> {
 	const usable = (c: Credentials | undefined): boolean =>
 		c !== undefined && c.accessToken !== rejected && c.expiresAt - EXPIRY_MARGIN > Date.now();
 	const current = (await readStore<Config>("config")).credentials?.[url];
 	if (!current || usable(current)) return current?.accessToken;
 
-	// リフレッシュトークンは使うたびに変わるので、同時に更新しない
+	// The refresh token changes every time it is used, so never refresh concurrently
 	return withLock("config", async () => {
 		const latest = (await readStore<Config>("config")).credentials?.[url];
 		if (!latest || usable(latest)) return latest?.accessToken;
-		if (!latest.refreshToken) throw new Error(`ログインの期限が切れました。hikidashi login ${url} を実行してください`);
+		if (!latest.refreshToken) throw new Error(`Your login has expired. Run: hikidashi login ${url}`);
 		const metadata = await discover(url);
 		try {
 			const token = await parse(
-				"ログインの更新",
+				"Renewing the login",
 				await post(metadata.token_endpoint, {
 					grant_type: "refresh_token",
 					client_id: latest.clientId,
@@ -163,17 +171,24 @@ export async function accessToken(url: string, rejected?: string): Promise<strin
 			return next.accessToken;
 		} catch (error) {
 			if (error instanceof OAuthError && error.code === "invalid_grant") {
-				throw new Error(`ログインの期限が切れました。hikidashi login ${url} を実行してください`);
+				throw new Error(`Your login has expired. Run: hikidashi login ${url}`);
 			}
 			throw error;
 		}
 	});
 }
 
-/** http は手元（cf dev）でだけ許す */
+/**
+ * Allows http only for local servers (hikidashi serve and cf dev). Local servers do not support
+ * https, so http is assumed for them if the scheme is omitted
+ */
 export function normalizeUrl(value: string): string {
-	const url = new URL(/^https?:\/\//.test(value) ? value : `https://${value}`);
-	if (url.protocol !== "https:" && !isLocal(url.origin)) throw new Error("https の URL を指定してください");
+	const hasScheme = /^https?:\/\//i.test(value);
+	const text = hasScheme ? value : `https://${value}`;
+	if (!URL.canParse(text)) throw new Error(`${value} is not a valid URL`);
+	const parsed = new URL(text);
+	const url = !hasScheme && isLocal(parsed.origin) ? new URL(`http://${value}`) : parsed;
+	if (url.protocol !== "https:" && !isLocal(url.origin)) throw new Error("Specify an https URL");
 	return url.origin;
 }
 

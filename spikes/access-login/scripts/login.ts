@@ -1,6 +1,6 @@
-// Managed OAuth の Device Authorization Grant（RFC 8628）を試す検証用スクリプト。
-// 使い方: node scripts/login.ts register | login | call | refresh | status
-// トークンの値は表示しない。
+// Script for trying out the Device Authorization Grant (RFC 8628) with Managed OAuth.
+// Usage: node scripts/login.ts register | login | call | refresh | status
+// Token values are never printed.
 import { execFile } from "node:child_process";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
@@ -79,7 +79,8 @@ async function register(metadata: Metadata): Promise<string> {
 		token_endpoint_auth_method: "none",
 		grant_types: [DEVICE_GRANT, "refresh_token"],
 	};
-	// redirect_uris なしで登録できるかを先に試し、だめならループバックを付ける
+	// First check whether registration works without redirect_uris, and add a loopback URI if it does
+	// not
 	const attempts: Array<Json> = [
 		{ ...base, response_types: [] },
 		{

@@ -35,7 +35,7 @@ const start = async (
 		confirmDeletion: () => assert.fail("確認は要らないはず"),
 		...options,
 	});
-/** 起動して試し、必ず終了する */
+/** Starts a server, runs the test, and always shuts it down */
 async function using(
 	folder: string,
 	options: Partial<ServeOptions>,
@@ -79,7 +79,7 @@ const list = async (server: LocalServer): Promise<DocumentSummary[]> => {
 	const response = await fetch(`${server.url}/api/documents`, { headers: CLI });
 	return ((await response.json()) as { documents: DocumentSummary[] }).documents;
 };
-/** 止まっているサーバーの文書を、指定した日数だけ古くする */
+/** Makes the documents of a stopped server older by the given number of days */
 function age(folder: string, days: number): void {
 	const db = new DatabaseSync(join(root, folder, "documents.db"));
 	db.prepare("UPDATE documents SET updated_at = ?").run(Date.now() - days * DAY);
@@ -97,7 +97,7 @@ test("Cookie はブラウザ、トークンは CLI とみなし、どちらも�
 		const actor = { "X-Hikidashi-Actor": "claude-code@mac" };
 		assert.equal(await kind({ Cookie, ...actor }), "client");
 		assert.equal(await kind({ Cookie, ...CLI }), "client");
-		// 識別名を外しても、ブラウザにはなれない
+		// Omitting the actor name does not make it a browser
 		const { Authorization } = CLI;
 		assert.equal(await status(me, { Authorization }), 400);
 		assert.equal(await status(me, { Authorization, Cookie }), 400);
@@ -140,7 +140,7 @@ test("ログインは再起動しても残り、90日使わないか、無効に
 		assert.equal(await status(me, { Cookie }), 200);
 		const now = Date.now();
 		try {
-			// 使うたびに延びるので、続けて使えば90日を過ぎても切れない
+			// Each use extends the session, so with regular use it lasts beyond 90 days
 			mock.timers.enable({ apis: ["Date"], now: now + 60 * DAY });
 			assert.equal(await status(me, { Cookie }), 200);
 			mock.timers.setTime(now + 120 * DAY);
@@ -180,7 +180,7 @@ test("別のポートや、localhost 以外の名前からの操作を拒否す�
 		assert.equal(await withHost(new URL(server.loginUrl()).pathname), 403);
 	}));
 
-/** Node.js の WebSocket だけは、ヘッダーを付けられる */
+/** Only the Node.js WebSocket lets you set headers */
 const connect = (server: LocalServer, headers: Record<string, string>): WebSocket =>
 	new WebSocket(`${server.url.replace("http", "ws")}/api/events`, {
 		headers,
@@ -229,14 +229,19 @@ test("画面のファイルだけを返し、ログインしていなければ�
 		}
 		const anonymous = await fetch(server.url, { headers: { Accept: "text/html" } });
 		assert.equal(anonymous.status, 401);
-		assert.match(await anonymous.text(), /Enter キー/);
+		assert.match(await anonymous.text(), /lang="en"[\s\S]*press Enter/);
+		const inJapanese = { Accept: "text/html", "Accept-Language": "fr, ja;q=0.9, en;q=0.8" };
+		assert.match(
+			await (await fetch(server.url, { headers: inJapanese })).text(),
+			/lang="ja"[\s\S]*Enter キー/,
+		);
 	}));
 
 test("文書は再起動しても残り、同じデータで2つは動かせない", async () => {
 	let id = "";
 	await using("data", {}, async (server) => {
 		id = await push(server);
-		await assert.rejects(start("data"), /もう動いています/);
+		await assert.rejects(start("data"), /already running/);
 		assert.equal((await stat(join(root, "data"))).mode & 0o777, 0o700);
 	});
 	await using("data", {}, async (server) => {
@@ -255,7 +260,7 @@ test("自動削除の日数は次の起動でも残り、off なら消さない"
 		assert.equal((document?.expiresAt ?? 0) - (document?.updatedAt ?? 0), 60 * DAY);
 	});
 	age("retention", 100);
-	// 期限を過ぎていても、延ばす設定で起動すれば消えない
+	// Expired documents are kept if the server starts with a longer retention
 	await using("retention", { retentionDays: null }, async (server) => {
 		assert.equal((await list(server))[0]?.expiresAt, null);
 	});
@@ -318,4 +323,28 @@ test("承認の途中で失敗したら、版も提案も元のまま残る", as
 	isBroken = false;
 	assert.ok((await documents.decide(proposed.value.id, "approved", me)).ok);
 	assert.deepEqual(state(), [2, "approved"]);
+});
+
+test("日本語で保存していた名前を、言語によらない値に直す", () => {
+	const storage = storageOf(new DatabaseSync(":memory:"));
+	const open = () =>
+		new Documents({ ...storage, setAlarm: () => undefined, broadcast: () => undefined }, 60);
+	open();
+	const { sql } = storage;
+	sql.exec("DELETE FROM migrations WHERE name = 'names'");
+	sql.exec(
+		"INSERT INTO documents (id, source_host, source_path, title, format, latest_version, created_at, updated_at) VALUES ('a', 'ブラウザで作成', 'a.md', '無題', 'markdown', 1, 1, 1), ('b', 'server1', '/b.md', '無題', 'markdown', 1, 1, 1)",
+	);
+	sql.exec("INSERT INTO versions VALUES ('a', 1, '自分', 'create', '[]', '自分', 1, 0)");
+	sql.exec("INSERT INTO comments VALUES ('c', 'a', 1, NULL, '自分', '自分', 1, 1, NULL)");
+	const event = { at: 1, type: "commented", documentId: "a", actor: "自分", text: "自分" };
+	sql.exec("INSERT INTO events (document_id, at, data) VALUES ('a', 1, ?)", JSON.stringify(event));
+	const documents = open();
+	const { document, versions, comments } = documents.detail("a") as DocumentDetail;
+	assert.deepEqual([document.title, document.sourceHost], ["", ""]);
+	assert.equal(versions[0]?.actor, "user");
+	assert.deepEqual([comments[0]?.author, comments[0]?.body], ["user", "自分"]);
+	const [stored] = documents.events(0).events;
+	assert.deepEqual([stored?.actor, stored?.text], ["user", "自分"]);
+	assert.equal(documents.detail("b")?.document.title, "無題");
 });

@@ -1,5 +1,6 @@
-// 文書の処理のテストで使う、サーバーへの入り口。
-// 手元の Node.js でも同じテストを動かすときは、vitest.local.config.ts が target.local.ts に差し替える
+// Access to the server for the document tests.
+// To run the same tests on local Node.js, vitest.local.config.ts replaces this file with
+// target.local.ts
 import { env, exports } from "cloudflare:workers";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { app } from "../src/cloudflare.ts";
@@ -15,7 +16,7 @@ export const sql = (query: string, ...bindings: Array<string | number>): Promise
 		state.storage.sql.exec(query, ...bindings);
 	});
 
-/** 期限切れの文書を消す処理を動かし、次に動く時刻を返す */
+/** Runs the cleanup of expired documents and returns the time of the next run */
 export async function expire(): Promise<number | null> {
 	await runDurableObjectAlarm(stub());
 	return runInDurableObject(stub(), (_, state) => state.storage.getAlarm());

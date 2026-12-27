@@ -1,4 +1,4 @@
-// target.ts と同じものを、node:sqlite で動かす
+// The same exports as target.ts, running on node:sqlite
 import { DatabaseSync } from "node:sqlite";
 import { RETENTION_DAYS } from "@hikidashi/core";
 import { storageOf } from "../local/storage.ts";

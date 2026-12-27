@@ -1,7 +1,6 @@
 import {
 	ACTOR_HEADER,
 	commentSchema,
-	conflictSchema,
 	documentDetailSchema,
 	documentListSchema,
 	documentStatusSchema,
@@ -10,10 +9,10 @@ import {
 	missingBlobsSchema,
 	proposalSchema,
 	pushResultSchema,
+	refusalSchema,
 	replySchema,
 	versionSchema,
 	type Comment,
-	type Conflict,
 	type DocumentDetail,
 	type DocumentStatus,
 	type DocumentSummary,
@@ -23,12 +22,22 @@ import {
 	type Proposal,
 	type PushRequest,
 	type PushResult,
+	type Refusal,
 	type Reply,
 	type ServerEvent,
 	type Version,
 } from "@hikidashi/core";
+import { connectionError } from "./errors.ts";
 import { accessToken, isLocal } from "./oauth.ts";
 import { localToken } from "./serve.ts";
+
+export class HttpError extends Error {
+	readonly status: number;
+	constructor(status: number, detail: string) {
+		super(detail || `The server returned an error (HTTP ${status})`);
+		this.status = status;
+	}
+}
 
 export class Api {
 	readonly url: string;
@@ -40,7 +49,9 @@ export class Api {
 	}
 
 	async me(): Promise<Me> {
-		return meSchema.parse(await this.#json("/api/me"));
+		const { success, data } = meSchema.safeParse(await this.#json("/api/me"));
+		if (!success) throw this.#notHikidashi();
+		return data;
 	}
 
 	async documents(): Promise<DocumentSummary[]> {
@@ -82,7 +93,7 @@ export class Api {
 	}
 
 	async blob(hash: string): Promise<Uint8Array> {
-		const response = await fail(await this.#fetch(`/api/blobs/${hash}`));
+		const response = await this.#ok(await this.#fetch(`/api/blobs/${hash}`));
 		return new Uint8Array(await response.arrayBuffer());
 	}
 
@@ -97,7 +108,7 @@ export class Api {
 	async connect(): Promise<WebSocket> {
 		const url = new URL("/api/events", this.url);
 		url.protocol = url.protocol.replace("http", "ws");
-		// ヘッダーを付ける指定は Node.js の WebSocket だけにある
+		// Only the Node.js WebSocket accepts an option for setting headers
 		const options = { headers: Object.fromEntries(await this.#headers()) };
 		return new WebSocket(url, options as unknown as string[]);
 	}
@@ -108,23 +119,30 @@ export class Api {
 	}
 
 	async putBlob(hash: string, data: Uint8Array): Promise<void> {
-		await fail(await this.#fetch(`/api/blobs/${hash}`, { method: "PUT", body: new Uint8Array(data) }));
+		await this.#ok(await this.#fetch(`/api/blobs/${hash}`, { method: "PUT", body: new Uint8Array(data) }));
 	}
 
-	async push(request: PushRequest): Promise<PushResult | Conflict> {
+	async push(request: PushRequest): Promise<PushResult | Refusal> {
 		const response = await this.#fetch("/api/push", postJson(request));
-		if (response.status === 409) return conflictSchema.parse(await response.json());
-		return pushResultSchema.parse(await (await fail(response)).json());
+		if (response.status === 409) return refusalSchema.parse(await response.json());
+		return pushResultSchema.parse(await (await this.#ok(response)).json());
 	}
 
 	async #json(path: string, init?: RequestInit): Promise<unknown> {
-		return (await fail(await this.#fetch(path, init))).json();
+		const response = await this.#ok(await this.#fetch(path, init));
+		return response.json().catch(() => {
+			throw this.#notHikidashi();
+		});
+	}
+
+	#notHikidashi(): Error {
+		return new Error(`${this.url} did not respond like a hikidashi server. Check the URL`);
 	}
 
 	async #headers(init?: HeadersInit, rejected?: string): Promise<Headers> {
 		const token = (await accessToken(this.url, rejected)) ?? (await localToken(this.url));
 		if (token === undefined && !isLocal(this.url)) {
-			throw new Error(`ログインしていません。hikidashi login ${this.url} を実行してください`);
+			throw new Error(`Not logged in. Run: hikidashi login ${this.url}`);
 		}
 		const headers = new Headers(init);
 		headers.set(ACTOR_HEADER, this.#actor);
@@ -135,12 +153,35 @@ export class Api {
 	async #fetch(path: string, init: RequestInit = {}, rejected?: string): Promise<Response> {
 		const headers = await this.#headers(init.headers, rejected);
 		const token = headers.get("Authorization")?.replace("Bearer ", "");
-		const response = await fetch(new URL(path, this.url), { ...init, headers, redirect: "manual" });
-		// 期限内でも取り消されていることがあるので、1回だけ更新して送り直す
+		const response = await fetch(new URL(path, this.url), { ...init, headers, redirect: "manual" }).catch(
+			(error: unknown) => {
+				// The reason, such as ECONNREFUSED, is in the cause of "fetch failed"
+				throw connectionError(this.url, error instanceof Error ? (error.cause ?? error) : error);
+			},
+		);
+		// A token can be revoked before it expires, so refresh it and retry once
 		if (response.status === 401 && token && rejected === undefined) {
 			return this.#fetch(path, init, token);
 		}
 		return response;
+	}
+
+	async #ok(response: Response): Promise<Response> {
+		if (response.ok) return response;
+		if (response.status === 401 && isLocal(this.url)) {
+			throw new Error(
+				`The token for ${this.url} was not accepted. Make sure you run this as the same user as hikidashi serve`,
+			);
+		}
+		if (response.status === 401 || (response.status >= 300 && response.status < 400)) {
+			throw new Error(`Your login is not valid or has expired. Run: hikidashi login ${this.url}`);
+		}
+		const body: unknown = await response.json().catch(() => null);
+		const detail =
+			typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
+				? body.error
+				: "";
+		throw new HttpError(response.status, detail);
 	}
 }
 
@@ -149,16 +190,3 @@ const postJson = (value: unknown): RequestInit => ({
 	headers: { "Content-Type": "application/json" },
 	body: JSON.stringify(value),
 });
-
-async function fail(response: Response): Promise<Response> {
-	if (response.ok) return response;
-	if (response.status >= 300 && response.status < 400) {
-		throw new Error("Access のログイン画面に転送されました。hikidashi login をやり直してください");
-	}
-	const body: unknown = await response.json().catch(() => null);
-	const detail =
-		typeof body === "object" && body !== null && "error" in body && typeof body.error === "string"
-			? body.error
-			: "";
-	throw new Error(`サーバーがエラーを返しました（HTTP ${response.status}）${detail}`);
-}

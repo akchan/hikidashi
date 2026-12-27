@@ -1,15 +1,18 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { applySplices, findBlobRefs, sha256, toBase64, type Version } from "@hikidashi/core";
-import type { Api } from "./api.ts";
+import { applySplices, findBlobRefs, sha256, toBase64, toLf, type Version } from "@hikidashi/core";
+import { HttpError, type Api } from "./api.ts";
 import { isInside } from "./collect.ts";
 import { remember } from "./push.ts";
 import { readStore, type Seen } from "./store.ts";
 
 export type Pulled = { path: string; version: number; written: string[]; unchanged: boolean };
 
-/** 本文と画像をファイルに取り出す。手元だけの変更があれば、上書きせずに終わる */
+/**
+ * Writes the content and images to files. Stops without overwriting anything if there are
+ * local-only changes
+ */
 export async function pull(
 	api: Api,
 	id: string,
@@ -24,25 +27,36 @@ export async function pull(
 	const seen = (await readStore<Seen>("seen"))[api.url]?.[path];
 	const base =
 		seen?.id === id && seen.version !== latest.version
-			? await api.version(id, seen.version)
+			? await api.version(id, seen.version).catch((error: unknown) => {
+					// Without the last seen version, any difference counts as a local change
+					if (error instanceof HttpError && error.status === 404) return undefined;
+					throw error;
+				})
 			: seen?.id === id
 				? latest
 				: undefined;
 
 	const files: Array<{ path: string; data: Uint8Array }> = [];
 	const local = await readOptional(path);
-	const content = Buffer.from(await restore(api, latest));
+	// The server stores Markdown with LF, so compare and write it with the line breaks of the local file
+	const hasCrlf = document.format === "markdown" && local?.includes("\r\n") === true;
+	const textOf = async (version: Version): Promise<Buffer> => {
+		const text = await restore(api, version);
+		return Buffer.from(hasCrlf ? toCrlf(text) : text);
+	};
+	const mine = hasCrlf ? Buffer.from(toCrlf(local.toString())) : local;
+	const content = await textOf(latest);
 	const clashes: string[] = [];
-	if (!local || !content.equals(local)) {
-		// 最後に見た版のままなら、手元だけの変更はない
-		const isClean = !local || (base && Buffer.from(await restore(api, base)).equals(local));
+	if (!mine || !content.equals(mine)) {
+		// If the file still matches the last seen version, there are no local-only changes
+		const isClean = !mine || (base && (await textOf(base)).equals(mine));
 		if (!isClean) clashes.push(path);
 		files.push({ path, data: content });
 	}
 	for (const asset of latest.assets) {
 		if (asset.ref.startsWith("hikidashi-blob:")) continue;
 		const target = resolve(folder, asset.ref);
-		if (!isInside(folder, target)) throw new Error(`${asset.ref} はフォルダの外を指しているので取り出せません`);
+		if (!isInside(folder, target)) throw new Error(`${asset.ref} cannot be written, because it points outside the folder`);
 		const current = await readOptional(target);
 		const hash = current && (await sha256(current));
 		if (hash === asset.hash) continue;
@@ -52,9 +66,9 @@ export async function pull(
 	if (clashes.length > 0 && !options.force) {
 		throw new Error(
 			[
-				"取り出しませんでした。サーバーにない変更が手元のファイルにあります。",
+				"Nothing was written. These local files have changes that are not on the server:",
 				...clashes.map((c) => `  ${c}`),
-				"--out で別の場所に取り出すか、手元の変更を捨ててよければ --force を付けてください。",
+				"Use --out to write to another location, or --force to overwrite the local changes.",
 			].join("\n"),
 		);
 	}
@@ -63,7 +77,7 @@ export async function pull(
 		await writeFile(`${file.path}.hikidashi-tmp`, file.data);
 		await rename(`${file.path}.hikidashi-tmp`, file.path);
 	}
-	// 別の場所に取り出したものは、元の文書の続きとしては送れない
+	// A copy written somewhere else cannot be pushed as a continuation of the original document
 	if (isOrigin && path === document.sourcePath) await remember(api.url, path, id, latest.version);
 	return {
 		path,
@@ -73,7 +87,9 @@ export async function pull(
 	};
 }
 
-/** push のときに外した埋め込み画像を、元の形に戻す */
+const toCrlf = (text: string): string => toLf(text).replaceAll("\n", "\r\n");
+
+/** Restores the embedded images that were taken out on push */
 export async function restore(api: Api, version: Version): Promise<string> {
 	const urls = new Map<string, string>();
 	for (const asset of version.assets) {
@@ -92,7 +108,7 @@ async function readOptional(path: string): Promise<Buffer | undefined> {
 	}
 }
 
-/** 版・コメント・提案をすべて含む JSON を作る */
+/** Creates a JSON file containing every version, comment, and proposal */
 export async function exportHistory(api: Api, id: string, out: string): Promise<string> {
 	const detail = await api.detail(id);
 	const contents = [];
@@ -108,7 +124,7 @@ export async function exportHistory(api: Api, id: string, out: string): Promise<
 	]);
 	if (hashes.size > 0) await mkdir(folder, { recursive: true });
 	for (const hash of hashes) await writeFile(join(folder, hash), await api.blob(hash));
-	// 既にあるファイルは上書きしない
+	// Do not overwrite an existing file
 	await writeFile(path, `${JSON.stringify({ ...detail, exportedAt: Date.now(), contents }, null, "\t")}\n`, {
 		flag: "wx",
 	});

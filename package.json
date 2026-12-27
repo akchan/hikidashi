@@ -10,9 +10,9 @@
 		"dev": "npm run dev -w @hikidashi/server",
 		"build:local": "npm run build:local -w @hikidashi/server",
 		"check": "npm run sbom:check && npm run check -w @hikidashi/server && tsc -p packages/core && tsc -p packages/cli && tsc -p packages/server/ui && tsc -p scripts",
+		"pages": "node scripts/pages.ts",
 		"sbom": "node scripts/sbom.ts",
 		"sbom:check": "node scripts/sbom.ts --check",
-		"dependencies": "node scripts/sbom.ts",
 		"test": "node --test 'packages/core/src/**/*.test.ts' 'packages/cli/src/**/*.test.ts' && npm test -w @hikidashi/server",
 		"hikidashi": "node packages/cli/src/main.ts"
 	},

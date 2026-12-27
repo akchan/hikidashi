@@ -1,15 +1,17 @@
 import {
 	documentDetailSchema,
 	documentListSchema,
+	failureSchema,
 	serverEventSchema,
 	toBase64,
 	versionSchema,
 	type Asset,
 	type Version,
 } from "@hikidashi/core";
-import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import type { z } from "zod";
+import { serverError, t } from "./i18n.ts";
 
 export class ApiError extends Error {
 	readonly status: number;
@@ -19,17 +21,31 @@ export class ApiError extends Error {
 	}
 }
 
+const OFFLINE = t(
+	"サーバーに接続できません。接続を確認してから、もう一度試してください。",
+	"Cannot connect to the server. Check your connection and try again.",
+);
 async function request(path: string, init: RequestInit): Promise<Response> {
-	// Access のログインが切れると別ドメインへ転送されるので、追わずに検出する
-	const response = await fetch(path, { ...init, redirect: "manual" });
+	// When the Access login expires, requests are redirected to another domain, so detect the
+	// redirect instead of following it
+	const response = await fetch(path, { ...init, redirect: "manual" }).catch((error: unknown) => {
+		if (init.signal?.aborted) throw error;
+		throw new ApiError(0, OFFLINE);
+	});
 	if (response.type === "opaqueredirect") {
-		throw new ApiError(401, "ログインの期限が切れました。ページを読み込み直してください。");
+		throw new ApiError(
+			401,
+			t(
+				"ログインの期限が切れました。ページを読み込み直してください。",
+				"Your login has expired. Reload the page.",
+			),
+		);
 	}
 	if (!response.ok) {
 		const body: unknown = await response.json().catch(() => null);
-		const message =
-			typeof body === "object" && body !== null && "error" in body ? String(body.error) : "";
-		throw new ApiError(response.status, message || `HTTP ${response.status}`);
+		const found = failureSchema.safeParse(body).data;
+		const message = found ? serverError(found.code, found.error) : `HTTP ${response.status}`;
+		throw new ApiError(response.status, message);
 	}
 	return response;
 }
@@ -52,45 +68,51 @@ export const documentQuery = (id: string) =>
 export type Files = Map<string, { url: string; text: string }>;
 export type LoadedVersion = Version & { files: Files };
 
-/** 本文と、参照している画像・CSS を取得する。版の中身は変わらないので読み直さない。 */
+/**
+ * Fetches the content and the images and CSS it references. A version never changes, so it is not
+ * fetched again.
+ */
 export const versionQuery = (id: string, version: number) =>
 	queryOptions({
 		queryKey: ["version", id, version],
 		staleTime: Number.POSITIVE_INFINITY,
-		queryFn: async ({ signal }): Promise<LoadedVersion> => {
+		queryFn: async ({ signal, client }): Promise<LoadedVersion> => {
 			const found = await getJson(
 				versionSchema,
 				`/api/documents/${id}/versions/${version}`,
 				signal,
 			);
 			const files = await Promise.all(
-				found.assets.map(async (asset) => [asset.ref, await loadAsset(asset, signal)] as const),
+				found.assets.map(async (asset) => [asset.ref, await loadAsset(client, asset)] as const),
 			);
 			return { ...found, files: new Map(files) };
 		},
 	});
 
-async function loadAsset(
-	asset: Asset,
-	signal: AbortSignal,
-): Promise<{ url: string; text: string }> {
-	const response = await request(`/api/blobs/${asset.hash}`, { signal });
-	const data = new Uint8Array(await response.arrayBuffer());
-	const isText = /^text\/|javascript/.test(asset.type);
-	return {
-		url: `data:${asset.type};base64,${toBase64(data)}`,
-		text: isText ? new TextDecoder().decode(data) : "",
-	};
-}
+/** Saving creates a version every few seconds, so load the files that they share only once */
+const loadAsset = (client: QueryClient, { hash, type }: Asset) =>
+	client.fetchQuery({
+		queryKey: ["asset", hash, type],
+		staleTime: Number.POSITIVE_INFINITY,
+		queryFn: async ({ signal }): Promise<{ url: string; text: string }> => {
+			const response = await request(`/api/blobs/${hash}`, { signal });
+			const data = new Uint8Array(await response.arrayBuffer());
+			const isText = /^text\/|javascript/.test(type);
+			return {
+				url: `data:${type};base64,${toBase64(data)}`,
+				text: isText ? new TextDecoder().decode(data) : "",
+			};
+		},
+	});
 
-/** 提案に付いた画像。中身のハッシュで引く */
+/** Images attached to a proposal, looked up by content hash */
 export const proposalFilesQuery = (assets: Asset[]) =>
 	queryOptions({
 		queryKey: ["files", ...assets.map((a) => a.hash).sort()],
 		staleTime: Number.POSITIVE_INFINITY,
-		queryFn: async ({ signal }): Promise<Files> =>
+		queryFn: async ({ client }): Promise<Files> =>
 			new Map(
-				await Promise.all(assets.map(async (a) => [a.hash, await loadAsset(a, signal)] as const)),
+				await Promise.all(assets.map(async (a) => [a.hash, await loadAsset(client, a)] as const)),
 			),
 	});
 
@@ -105,37 +127,58 @@ export async function send(
 			? {}
 			: { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
 	});
-	return response.json();
+	return response.json().catch(() => {
+		// The connection was lost in the middle of the response
+		throw new ApiError(0, OFFLINE);
+	});
 }
 
 export async function uploadBlob(hash: string, data: Uint8Array<ArrayBuffer>): Promise<void> {
 	await request(`/api/blobs/${hash}`, { method: "PUT", body: data });
 }
 
-/** 操作を実行し、終わったら文書を読み直す。失敗の表示は呼び出し側で行う */
+/**
+ * Runs an operation and reloads the document when it finishes. The caller is responsible for
+ * showing errors
+ */
 export function useAction<T = void>(run: (input: T) => Promise<unknown>) {
 	const queryClient = useQueryClient();
 	return useMutation({
 		mutationFn: run,
-		onSettled: () => queryClient.invalidateQueries({ queryKey: ["documents"] }),
+		// Wait for the new state, so that the old one is not shown for a moment. Errors are shown at once
+		onSuccess: () => queryClient.invalidateQueries({ queryKey: ["documents"] }),
+		onError: () => void queryClient.invalidateQueries({ queryKey: ["documents"] }),
 	});
 }
 
-/** サーバーからの知らせを受けて、一覧と文書を読み直す。戻り値は接続中かどうか */
+/** How long the connection may be missing before the user is told */
+const TOLERATED = 2000;
+/**
+ * Reloads the list and the document when events arrive from the server. Returns true if the
+ * connection has been lost for a while
+ */
 export function useServerEvents(): boolean {
 	const queryClient = useQueryClient();
-	const [connected, setConnected] = useState(false);
+	const [isOffline, setOffline] = useState(false);
 	useEffect(() => {
 		let socket: WebSocket | undefined;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		let delay = 1000;
 		let closed = false;
+		// Loading the page and restarting the server take a moment, so do not report that
+		let late: ReturnType<typeof setTimeout> | undefined;
+		const wait = (): void => {
+			late ??= setTimeout(() => setOffline(true), TOLERATED);
+		};
 		const connect = (): void => {
+			timer = undefined;
 			socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/api/events`);
 			socket.addEventListener("open", () => {
 				delay = 1000;
-				setConnected(true);
-				// 切れていた間の更新を取り込む
+				clearTimeout(late);
+				late = undefined;
+				setOffline(false);
+				// Pick up updates made while disconnected
 				void queryClient.invalidateQueries({ queryKey: ["documents"] });
 			});
 			socket.addEventListener("message", (message) => {
@@ -147,17 +190,29 @@ export function useServerEvents(): boolean {
 			});
 			socket.addEventListener("close", () => {
 				if (closed) return;
-				setConnected(false);
+				wait();
 				timer = setTimeout(connect, delay);
 				delay = Math.min(delay * 2, 30_000);
 			});
 		};
+		wait();
 		connect();
+		// When the user comes back to the page, do not wait for the next attempt
+		const hurry = (): void => {
+			if (timer === undefined || document.visibilityState !== "visible") return;
+			clearTimeout(timer);
+			connect();
+		};
+		document.addEventListener("visibilitychange", hurry);
+		window.addEventListener("online", hurry);
 		return () => {
 			closed = true;
+			document.removeEventListener("visibilitychange", hurry);
+			window.removeEventListener("online", hurry);
+			clearTimeout(late);
 			clearTimeout(timer);
 			socket?.close();
 		};
 	}, [queryClient]);
-	return connected;
+	return isOffline;
 }

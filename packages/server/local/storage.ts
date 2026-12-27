@@ -6,7 +6,7 @@ import type { Host } from "../src/documents.ts";
 
 export type Storage = Pick<Host, "sql" | "transactionSync">;
 
-/** Durable Object の SQLite と同じ呼び方で、node:sqlite を使えるようにする */
+/** Makes node:sqlite usable through the same interface as SQLite in Durable Objects */
 export function storageOf(db: DatabaseSync): Storage {
 	const statements = new Map<string, StatementSync>();
 	let depth = 0;
@@ -20,7 +20,7 @@ export function storageOf(db: DatabaseSync): Storage {
 				);
 				for (const row of rows) {
 					for (const [name, value] of Object.entries(row)) {
-						// 画像は ArrayBuffer で返す
+						// Return images as ArrayBuffer
 						if (value instanceof Uint8Array) Object.assign(row, { [name]: value.slice().buffer });
 					}
 				}
@@ -45,7 +45,7 @@ export function storageOf(db: DatabaseSync): Storage {
 	};
 }
 
-/** 手元のデータベース。文書のほかに、設定とブラウザのログインも置く */
+/** Local database. Holds settings and browser sessions as well as documents */
 export class LocalStore {
 	readonly storage: Storage;
 	readonly #db: DatabaseSync;
@@ -54,14 +54,17 @@ export class LocalStore {
 		mkdirSync(folder, { recursive: true, mode: 0o700 });
 		this.#db = new DatabaseSync(join(folder, "documents.db"));
 		try {
-			// 同じデータで2つ動くと、片方の変更がもう片方の画面に届かないので、動いている間は占有する
+			// If two servers used the same data, changes made in one would not reach the other's UI, so
+			// hold an exclusive lock while running
 			this.#db.exec("PRAGMA locking_mode = EXCLUSIVE");
 			this.#db.exec("PRAGMA journal_mode = WAL");
 			this.#db.exec("BEGIN IMMEDIATE; COMMIT");
 		} catch (error) {
 			this.#db.close();
 			if (error instanceof Error && "errcode" in error && error.errcode === 5) {
-				throw new Error(`同じデータを使う hikidashi serve が、もう動いています（${folder}）`);
+				throw new Error(
+					`Another hikidashi serve is already running with the same data (${folder})`,
+				);
 			}
 			throw error;
 		}
@@ -72,7 +75,7 @@ export class LocalStore {
 		this.storage = storageOf(this.#db);
 	}
 
-	/** 最後の更新から何日で文書を消すか。null なら消さない */
+	/** Days after the last update before a document is deleted. null means never */
 	get retentionDays(): number | null {
 		const value = this.setting("retention");
 		if (value === undefined) return RETENTION_DAYS;
@@ -97,7 +100,7 @@ export class LocalStore {
 		);
 	}
 
-	/** ログインを最後に使った時刻 */
+	/** When the session was last used */
 	sessionUsedAt(hash: string): number | undefined {
 		const [row] = this.storage.sql
 			.exec<{ used_at: number }>("SELECT used_at FROM sessions WHERE hash = ?", hash)

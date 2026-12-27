@@ -9,8 +9,9 @@ import {
 } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
-import { diffArrays } from "diff";
+import { MOD_KEY, t } from "../i18n.ts";
 import { ME } from "../people.ts";
+import type { Local } from "./difference.ts";
 import { syntaxOf, type Range, type Span, type Syntax } from "./syntax.ts";
 import {
 	markOf,
@@ -27,10 +28,8 @@ import {
 	type TableEvents,
 } from "./widgets.ts";
 
-// ---- 保存していない書き換え ----
+// ---- Unsaved edits ----
 
-/** base は保存されている本文、local はそこからの書き換え */
-export type Local = { base: string; changes: ChangeSet };
 export const setLocal = StateEffect.define<Local>();
 export const localField = StateField.define<Local>({
 	create: (state) => ({ base: state.doc.toString(), changes: ChangeSet.empty(state.doc.length) }),
@@ -40,63 +39,7 @@ export const localField = StateField.define<Local>({
 	},
 });
 
-/** 2つの本文の違いを、行ごとに比べて求める */
-export function difference(before: string, after: string): ChangeSet {
-	const lines = (text: string): string[] => text.split(/(?<=\n)/);
-	const changes: Array<{ from: number; to: number; insert: string }> = [];
-	let at = 0;
-	let removed = "";
-	let added = "";
-	const flush = (): void => {
-		if (removed === "" && added === "") return;
-		const { head, tail } = commonEnds(removed, added);
-		changes.push({
-			from: at + head,
-			to: at + removed.length - tail,
-			insert: added.slice(head, added.length - tail),
-		});
-		at += removed.length;
-		removed = "";
-		added = "";
-	};
-	for (const part of diffArrays(lines(before), lines(after))) {
-		const text = part.value.join("");
-		if (part.removed) removed += text;
-		else if (part.added) added += text;
-		else {
-			flush();
-			at += text.length;
-		}
-	}
-	flush();
-	return ChangeSet.of(changes, before.length, "\n");
-}
-
-export type Hunk = Range & { before: string; after: string };
-/** 書き換えを、行の単位にまとめる。AI に渡したとき、何が変わったかを読み取れるようにするため */
-export function hunks({ base, changes }: Local, current: string): Hunk[] {
-	const found: Array<{ from: number; to: number; fromB: number; toB: number }> = [];
-	changes.iterChanges((fromA, toA, fromB, toB) => {
-		const from = base.lastIndexOf("\n", fromA - 1) + 1;
-		const end = base.indexOf("\n", toA);
-		const to = end === -1 ? base.length : end;
-		const last = found.at(-1);
-		if (last && from <= last.to) {
-			last.toB = toB + (to - toA);
-			last.to = to;
-		} else found.push({ from, to, fromB: fromB - (fromA - from), toB: toB + (to - toA) });
-	});
-	return found
-		.map(({ from, to, fromB, toB }) => ({
-			from,
-			to,
-			before: base.slice(from, to),
-			after: current.slice(fromB, toB),
-		}))
-		.filter((h) => h.before !== h.after);
-}
-
-// ---- 記号の見た目と印 ----
+// ---- Appearance of markers, and marks ----
 
 const syntaxField = StateField.define<Syntax>({
 	create: syntaxOf,
@@ -130,7 +73,9 @@ const focusField = StateField.define<boolean>({
 	update: (value, tr) => tr.effects.reduce((v, e) => (e.is(setFocus) ? e.value : v), value),
 });
 
-/** 記号のまま見せている表の位置。カーソルが離れたら表に戻す */
+/**
+ * Position of a table shown as Markdown source. It turns back into a table when the caret leaves
+ */
 export const setSource = StateEffect.define<number>();
 const sourceField = StateField.define<number | undefined>({
 	create: () => undefined,
@@ -146,12 +91,14 @@ const sourceField = StateField.define<number | undefined>({
 	},
 });
 
-/** 提案モードか。消した文字を残して見せる */
+/** Whether suggestion mode is on. Deleted text stays visible */
 export const suggestMode = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
+/** Whether what the user types is highlighted */
+export const showEdits = Facet.define<boolean, boolean>({ combine: (v) => v.includes(true) });
 
 const reveal = Decoration.mark({ class: "md-symbol" });
 const hidden = Decoration.replace({});
-/** 前後の文と行を分けて示す式か */
+/** Whether the formula is displayed on its own line, apart from the surrounding text */
 const isStanding = (span: Exclude<Span, { kind: "table" }>, { doc }: EditorState): boolean =>
 	span.kind === "math" && span.block && span.from === doc.lineAt(span.from).from;
 
@@ -168,12 +115,13 @@ export function decorations(images: () => ImageSource, events: TableEvents) {
 		const gone: Array<{ at: number; text: string }> = [];
 		local.changes.iterChanges((fromA, toA, fromB, toB) => {
 			const [before, after] = [local.base.slice(fromA, toA), state.sliceDoc(fromB, toB)];
-			// 取り消して元に戻した文字は、書き換えとして示さない
+			// Text that was undone back to the original is not shown as an edit
 			const { head, tail } = commonEnds(before, after);
 			const [from, to] = [fromB + head, toB - tail];
 			const text = before.slice(head, before.length - tail);
 			if (state.facet(suggestMode) && text !== "") gone.push({ at: from, text });
-			if (from < to) marks.push({ id: "draft", color: ME, kind: "draft", active: false, from, to });
+			if (from < to && state.facet(showEdits))
+				marks.push({ id: "draft", color: ME, kind: "draft", active: false, from, to });
 		});
 		const out: Array<Placed<Decoration>> = [];
 		const tables: Range[] = [];
@@ -242,12 +190,18 @@ export function decorations(images: () => ImageSource, events: TableEvents) {
 			Decoration.replace({ widget, block }).range(from, to);
 		if (span.kind === "style") {
 			const attributes: Record<string, string> = span.url
-				? { "data-url": span.url, title: "⌘ を押しながらクリックすると開きます" }
+				? {
+						"data-url": span.url,
+						title: t(
+							`${MOD_KEY} を押しながらクリックすると開きます`,
+							`Hold ${MOD_KEY} and click to open`,
+						),
+					}
 				: {};
 			return [Decoration.mark({ class: span.class, attributes }).range(from, to)];
 		}
 		if (span.kind === "image") {
-			const mark = marks.find((m) => m.from === from && m.to === to);
+			const mark = markOf(marks, span) ?? marks.find((m) => m.from === from && m.to === to);
 			const widget = new Picture(images()(span.ref), span, mark);
 			if (!isTouched(span.owner)) return [replace(widget)];
 			return [reveal.range(from, to), Decoration.widget({ widget, side: 1 }).range(to)];
@@ -278,7 +232,10 @@ export function decorations(images: () => ImageSource, events: TableEvents) {
 	return [syntaxField, localField, marksField, focusField, sourceField, field];
 }
 
-/** 隠れた記号や式の中だけを変えるので、本文を見ても分からない提案 */
+/**
+ * Proposals that cannot be seen by looking at the content, because they only change hidden markers
+ * or the inside of a formula
+ */
 export function unseenProposals(state: EditorState): string[] {
 	const spans = syntaxAt(state).spans.filter((s) => s.kind !== "style" && s.kind !== "table");
 	return state
@@ -288,7 +245,7 @@ export function unseenProposals(state: EditorState): string[] {
 				m.kind === "proposal" &&
 				spans.some((s) => {
 					if (m.from === m.to) return s.from < m.from && m.to < s.to;
-					// 式は、全体を変えるときだけ打ち消し線を付けられる
+					// A formula can be struck through only when the whole of it changes
 					if (s.kind === "math")
 						return m.from < s.to && s.from < m.to && !(m.from <= s.from && s.to <= m.to);
 					return s.from <= m.from && m.to <= s.to;
@@ -297,9 +254,9 @@ export function unseenProposals(state: EditorState): string[] {
 		.map((m) => m.id);
 }
 
-// ---- コメントの対象 ----
+// ---- Comment targets ----
 
-/** 見える文章の引用を、元の文の範囲にする */
+/** Converts a quote from the visible text to a range in the source */
 export function locateAnchor(syntax: Syntax, anchor: Anchor): Range | undefined {
 	if (anchor.element) return locateElement(syntax, anchor.element);
 	const at = locateQuote(syntax.plain, anchor);
@@ -310,7 +267,9 @@ export function locateAnchor(syntax: Syntax, anchor: Anchor): Range | undefined 
 }
 
 const imageLabel = (alt: string): string =>
-	`画像：${alt.replace(/\s+/g, " ").trim().slice(0, 80)}`.replace(/：$/, "");
+	`Image: ${alt.replace(/\s+/g, " ").trim().slice(0, 80)}`.replace(/: $/, "");
+/** The part after the kind of element. Older comments store the kind in Japanese */
+const captionOf = (label: string): string => /^[^:：]*(?:: |：)(.*)$/s.exec(label)?.[1] ?? "";
 
 function locateElement(
 	{ spans }: Syntax,
@@ -320,10 +279,22 @@ function locateElement(
 	if (tag === "table") return spans.filter((s) => s.kind === "table")[Number(n) - 1];
 	if (tag !== "img") return undefined;
 	const images = spans.filter((s) => s.kind === "image");
+	const hasLabel = ({ alt }: { alt: string }): boolean =>
+		captionOf(imageLabel(alt)) === captionOf(label);
 	const exact = images[Number(n) - 1];
-	if (exact && imageLabel(exact.alt) === label) return exact;
-	const same = images.filter((s) => imageLabel(s.alt) === label);
+	if (exact && hasLabel(exact)) return exact;
+	const same = images.filter(hasLabel);
 	return same.length === 1 ? same[0] : undefined;
+}
+
+/** The proposals whose target is at least partly in the range */
+export function proposalsIn(state: EditorState, { from, to }: Range): string[] {
+	const isIn = (m: Mark): boolean =>
+		m.from === m.to ? from <= m.from && m.from <= to : m.from < to && m.to > from;
+	const marks = state
+		.field(marksField)
+		.filter((m) => (m.kind === "proposal" || m.kind === "image") && isIn(m));
+	return [...new Set(marks.map((m) => m.id))];
 }
 
 export function anchorAt(state: EditorState, { from, to }: Range): Anchor | undefined {

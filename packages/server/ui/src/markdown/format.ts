@@ -11,10 +11,10 @@ import { analyze, parse, type Range, type Syntax } from "./syntax.ts";
 export type Inline = "strong" | "em" | "strike" | "code" | "math";
 export type Block = "bullet" | "number" | "task" | "quote";
 export type Formats = {
-	/** 書式を付けられる範囲。コードの中では none、表のセルの中では inline */
+	/** What kind of formatting can be applied. none inside code, inline inside a table cell */
 	scope: "none" | "inline" | "all";
 	inline: Set<Inline>;
-	/** 見出しの段階。本文なら 0、混ざっていれば undefined */
+	/** Heading level. 0 for body text, undefined if the levels are mixed */
 	heading: number | undefined;
 	block: Block | undefined;
 };
@@ -32,7 +32,7 @@ const CLASSES: Record<string, Inline> = {
 	"md-strike": "strike",
 	"md-code-inline": "code",
 };
-/** open と close は、前後の記号の長さ */
+/** open and close are the lengths of the opening and closing markers */
 type Node = Range & { kind: Inline | "link" | "image"; open: number; close: number };
 
 function nodesOf({ spans }: Syntax): Node[] {
@@ -67,7 +67,7 @@ function nodesOf({ spans }: Syntax): Node[] {
 	});
 }
 
-/** 行の先頭の記号。引用、見出し、リスト、チェックボックスの順に並ぶ */
+/** Markers at the start of a line, in the order quote, heading, list, and checkbox */
 function prefixOf(text: string) {
 	const [all = "", indent = "", quote = "", heading = "", marker = "", task = ""] =
 		/^(\s*)((?:>\s?)*)(?:(#{1,6})(?:\s+|$)|([-+*]|\d+[.)])\s+(\[[ xX]\](?:\s+|$))?)?/.exec(text) ??
@@ -85,7 +85,7 @@ function rowsOf(state: EditorState, syntax: Syntax, range: Range): Row[] {
 	for (let at = range.from; at <= range.to;) {
 		const line = state.doc.lineAt(at);
 		at = line.to + 1;
-		// 行の先頭だけにかかる選択では、その行を含めない
+		// If the selection only touches the start of a line, leave that line out
 		if (line.from === range.to && range.from < range.to) break;
 		const name = classes.get(line.from) ?? "";
 		const level = Number(/md-h(\d)/.exec(name)?.[1] ?? 0);
@@ -108,14 +108,37 @@ const writable = (rows: Row[]): Row[] =>
 const tableAt = (syntax: Syntax, range: Range): boolean =>
 	syntax.spans.some((s) => s.kind === "table" && s.from <= range.from && range.to <= s.to);
 
-/** 文字の書式を付ける範囲。行ごとに分け、行頭の記号と端の空白を除く */
+/** Splits a range in the source of a table into cells, without the delimiter row */
+function cellsOf({ doc }: EditorState, range: Range): Range[] {
+	const cells: Range[] = [];
+	for (let at = range.from; at <= range.to; at = doc.lineAt(at).to + 1) {
+		const line = doc.lineAt(at);
+		// A table can be inside a quote
+		const lead = /^\s*(?:>\s?)*/.exec(line.text)?.[0].length ?? 0;
+		const text = line.text.slice(lead);
+		if (/^[\s|:-]*-[\s|:-]*$/.test(text)) continue;
+		let from = line.from + lead;
+		for (const cell of text.split(/(?<!\\)\|/)) {
+			const to = from + cell.length;
+			const inside = { from: Math.max(from, range.from), to: Math.min(to, range.to) };
+			if (inside.from < inside.to) cells.push(inside);
+			from = to + 1;
+		}
+	}
+	return cells;
+}
+
+/**
+ * Ranges to apply inline formatting to. Splits the selection by line and leaves out markers at the
+ * start of a line and whitespace at either end
+ */
 function segmentsOf(state: EditorState, syntax: Syntax, range: Range): Range[] {
 	const trim = (from: number, to: number): Range[] => {
 		const text = state.sliceDoc(from, to);
 		if (text.trim() === "") return [];
 		return [{ from: from + text.search(/\S/), to: to - (text.length - text.trimEnd().length) }];
 	};
-	if (tableAt(syntax, range)) return trim(range.from, range.to);
+	if (tableAt(syntax, range)) return cellsOf(state, range).flatMap((c) => trim(c.from, c.to));
 	return writable(rowsOf(state, syntax, range)).flatMap((row) => {
 		const from = Math.max(range.from, row.from + prefixOf(row.text).length);
 		const to = Math.min(range.to, row.to);
@@ -159,7 +182,10 @@ const done = (state: EditorState, range: Range, changes: ChangeSpec[]): Transact
 	};
 };
 
-/** 途中まで重なる装飾は全体を含める。記号が互い違いになると、装飾として読まれないため */
+/**
+ * Extends the range to include all of any partially overlapping formatting, because interleaved
+ * markers are not read as formatting
+ */
 function widen(segment: Range, nodes: Node[], kind: Node["kind"]): Range {
 	let { from, to } = segment;
 	for (let isStable = false; !isStable;) {
@@ -167,7 +193,7 @@ function widen(segment: Range, nodes: Node[], kind: Node["kind"]): Range {
 		for (const n of nodes) {
 			if (n.to < from || n.from > to) continue;
 			const touches = n.to === from || n.from === to;
-			// コードと数式と画像の中には、ほかの装飾を付けられない
+			// Other formatting cannot be applied inside code, formulas, or images
 			const isWhole = n.kind === "code" || n.kind === "math" || n.kind === "image";
 			const inOpen = n.from < from && from < n.from + n.open;
 			const inClose = n.to - n.close < to && to < n.to;
@@ -185,7 +211,10 @@ function widen(segment: Range, nodes: Node[], kind: Node["kind"]): Range {
 }
 const PUNCTUATION = /[\p{P}\p{S}]/u;
 
-/** 文字の装飾を付けるか外す。装飾として読まれる形にできなければ undefined */
+/**
+ * Adds or removes inline formatting. Returns undefined if the result would not be read as
+ * formatting
+ */
 export function toggleInline(
 	state: EditorState,
 	syntax: Syntax,
@@ -207,7 +236,7 @@ export function toggleInline(
 	let last = -1;
 	for (const segment of segments) {
 		const whole = widen(segment, nodes, kind);
-		// 前の行と同じ装飾に含めた範囲
+		// Already covered by the same formatting as the previous line
 		if (whole.from < last) continue;
 		const found = wrap(state, whole, nodes, kind);
 		if (!found) return undefined;
@@ -231,8 +260,9 @@ function wrap(
 	const start = state.doc.lineAt(range.from);
 	const base = start.from + prefixOf(start.text).length;
 	const end = state.doc.lineAt(range.to).to;
-	// 「**（注）**です」のように、記号の内側が約物で外側が文字だと、装飾として読まれない。
-	// そのときは約物を外に出す
+	// As in "**（注）**です", markers are not read as formatting when there is punctuation just inside
+	// them and a letter just outside.
+	// In that case, move the punctuation outside the markers
 	const tries = PUNCTUATION.test(text)
 		? [
 				[0, 0],
@@ -270,11 +300,12 @@ function wrap(
 		const doc = Text.of(line.split("\n"));
 		const [a, b] = [set.mapPos(from, 1) - base, set.mapPos(to, -1) - base];
 		const read = nodesOf(analyze(doc, parse(line)));
-		// 「***」では、太字と斜体のどちらが外側になるかを選べない
+		// With "***", there is no way to choose whether bold or italic is on the outside
 		const isMark = (start: number, stop: number): boolean =>
 			start < stop && /^(\*+|~~|`+ ?| ?`+|\$)$/.test(line.slice(start, stop));
 		const isRead = read.some((n) => n.kind === kind && isMark(n.from, a) && isMark(b, n.to));
-		// 隣に記号が増えたことで、元からある装飾が読まれなくなっていないか
+		// Check that a new marker next to existing formatting has not stopped it from being read as
+		// formatting
 		const isLiteral = kind === "code" || kind === "math";
 		const others = nodes.filter(
 			(n) =>
@@ -289,7 +320,10 @@ function wrap(
 	return undefined;
 }
 
-/** リンクにして、URL を入力できるように選ぶ。リンクの中なら、その URL を選ぶ */
+/**
+ * Turns the selection into a link and selects the URL so that it can be typed. Inside an existing
+ * link, selects its URL
+ */
 export function setLink(
 	state: EditorState,
 	syntax: Syntax,
@@ -319,7 +353,7 @@ export function setLink(
 	};
 }
 
-/** 続く文章が、リストや引用の続きとして読まれないように空行を挟む */
+/** Adds a blank line so that the text that follows is not read as part of the list or quote */
 function separate(state: EditorState, last: Line, isSame: (text: string) => boolean): ChangeSpec[] {
 	if (last.number === state.doc.lines) return [];
 	const { text } = state.doc.line(last.number + 1);
@@ -346,7 +380,7 @@ export function setHeading(
 		}
 		const closing = heading > 0 ? /\s+#+\s*$/.exec(row.text.slice(length))?.[0].length : 0;
 		if (closing) changes.push({ from: row.to - closing, to: row.to });
-		// 下線で示した見出しは、下線の行を消す
+		// For a heading marked by an underline, delete the underline row
 		if (row.heading > 0 && heading === 0 && row.number < state.doc.lines) {
 			const under = state.doc.line(row.number + 1);
 			if (/^\s*(=+|-+)\s*$/.test(under.text)) changes.push({ from: row.to, to: under.to });
@@ -379,7 +413,10 @@ export function setBlock(
 	}
 	const isOn = prefixes.every((p) => p.list === kind);
 	const changes: ChangeSpec[] = [];
-	/** 上の階層から順に、元の字下げ、新しい字下げ、中身の位置、番号 */
+	/**
+	 * For each level from the outermost: the old indent, the new indent, where the text starts, and
+	 * the item number
+	 */
 	const levels: Array<{ old: number; indent: number; inner: number; count: number }> = [];
 	const before = first.number > 1 ? state.doc.line(first.number - 1).text : "";
 	const previous = /^(\s*)(\d+)[.)]\s/.exec(before);
@@ -398,7 +435,7 @@ export function setBlock(
 		}
 		level.count++;
 		const mark = isOn ? "" : { bullet: "- ", task: "- [ ] ", number: `${level.count}. ` }[kind];
-		// 入れ子は、上の項目の文章の位置まで字下げする
+		// Indent nested items to where the parent item's text starts
 		level.inner = level.indent + (kind === "number" ? mark.length : 2);
 		const insert = quote + (isOn && levels.length === 1 ? "" : " ".repeat(level.indent)) + mark;
 		changes.push({ from: row.from, to: row.from + length, insert });
@@ -408,7 +445,7 @@ export function setBlock(
 	return done(state, range, changes);
 }
 
-/** 選んだ行をコードブロックにする */
+/** Turns the selected lines into a code block */
 export function setCodeBlock(
 	state: EditorState,
 	syntax: Syntax,
@@ -425,7 +462,10 @@ export function setCodeBlock(
 	]);
 }
 
-/** 選んだ範囲のある段落のすぐ後に加える。at は加えたものの先頭の位置 */
+/**
+ * Inserts right after the paragraph that contains the selection. at is the start of the inserted
+ * text
+ */
 export function insertAfter(
 	state: EditorState,
 	syntax: Syntax,
@@ -439,7 +479,7 @@ export function insertAfter(
 		if (next.text.trim() === "") break;
 		line = next;
 	}
-	// コードブロックの中の空行では区切らない
+	// Do not treat a blank line inside a code block as a break
 	const rows = rowsOf(state, syntax, { from: line.to, to: doc.length });
 	if (rows[0]?.blocked) {
 		const end = rows.findIndex((r) => !r.blocked);
@@ -461,4 +501,49 @@ export function insertAfter(
 export function emptyTable(columns: number, rows: number): string {
 	const row = `|${"  |".repeat(columns)}`;
 	return [row, `|${"---|".repeat(columns)}`, ...Array.from({ length: rows }, () => row)].join("\n");
+}
+
+export type TableStep = "addRow" | "removeRow" | "addColumn" | "removeColumn";
+/**
+ * Splits a line of a table at its bars. lead is the indentation or the marks of a quote. Only the
+ * first line can also have the marker of a list item
+ */
+function splitRow(line: string, index: number): { lead: string; cells: string[] } {
+	const marks = index === 0 ? /^(?:[\s>]|(?:[-*+]|\d+[.)])\s)*/ : /^[\s>]*/;
+	const lead = marks.exec(line)?.[0] ?? "";
+	const cells = line.slice(lead.length).split(/(?<!(?<!\\)(?:\\\\)*\\)\|/);
+	if (cells[0]?.trim() === "") cells.shift();
+	if (cells.length > 1 && cells.at(-1)?.trim() === "") cells.pop();
+	return { lead, cells };
+}
+/**
+ * Adds a row below or a column to the right of a cell, or removes the row or column of the cell. The
+ * second line is the delimiter, and row counts the others from the header. Returns the lines as
+ * they are if the row or column has to stay
+ */
+export function changeTable(
+	lines: string[],
+	step: TableStep,
+	row: number,
+	column: number,
+): string[] {
+	const rows = lines.map(splitRow);
+	const columns = rows[0]?.cells.length ?? 0;
+	const line = row === 0 ? 1 : row + 1;
+	if (step === "removeRow") return row === 0 ? lines : lines.toSpliced(line, 1);
+	if (step === "addRow") {
+		const added = `${rows[line]?.lead ?? ""}|${"  |".repeat(columns)}`;
+		return lines.toSpliced(line + 1, 0, added);
+	}
+	if (step === "removeColumn" && columns < 2) return lines;
+	return rows.map(({ lead, cells }, i) => {
+		const isShort = cells.length <= column;
+		if (step === "removeColumn") {
+			if (isShort) return lines[i] ?? "";
+			return `${lead}|${cells.toSpliced(column, 1).join("|")}|`;
+		}
+		const empty = i === 1 ? "---" : "  ";
+		const filled = [...cells, ...Array.from({ length: column + 1 - cells.length }, () => empty)];
+		return `${lead}|${filled.toSpliced(column + 1, 0, empty).join("|")}|`;
+	});
 }

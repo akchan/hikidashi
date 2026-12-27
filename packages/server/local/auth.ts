@@ -1,14 +1,18 @@
-// 手元で動かすときの認証（DESIGN.md 8章）。
-// ブラウザは、serve の端末に出した1回限りの URL で受け取った Cookie、CLI は設定フォルダのトークンを使う。
+// Authentication for running locally.
+// Browsers use a cookie obtained through the one-time URL that serve prints in the terminal, and
+// the CLI uses the token in the config folder.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { denied, identify, isLocalHost, type AuthResult } from "../src/auth.ts";
 import type { LocalStore } from "./storage.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const CODE_AGE = 10 * 60 * 1000;
-/** 使わないまま過ぎたら、ログインし直してもらう時間 */
+/** How long a session can go unused before the user has to log in again */
 const SESSION_AGE = 90 * DAY;
-/** Cookie の期限はブラウザの上限（400日）にし、実際の期限はサーバーで判定する */
+/**
+ * The cookie lasts as long as browsers allow (400 days). The server decides when the session
+ * actually expires
+ */
 const COOKIE_SECONDS = 400 * 24 * 60 * 60;
 
 const secret = (): string => randomBytes(32).toString("base64url");
@@ -17,7 +21,7 @@ const isSame = (a: string, b: string): boolean =>
 	timingSafeEqual(Buffer.from(hashOf(a)), Buffer.from(hashOf(b)));
 
 const HOW_TO_LOGIN =
-	"hikidashi serve を動かしている端末で Enter キーを押すと、ログイン用の URL が出ます";
+	"To get a login URL, press Enter in the terminal where hikidashi serve is running";
 
 export class LocalAuth {
 	readonly #store: LocalStore;
@@ -28,13 +32,14 @@ export class LocalAuth {
 	constructor(store: LocalStore, token: string) {
 		this.#store = store;
 		this.#token = token;
-		// Cookie はポートが違っても共有されるので、転送した別のサーバーと名前が重ならないようにする
+		// Cookies are shared across ports, so make sure the name does not clash with that of another
+		// forwarded server
 		let id = store.setting("server_id");
 		if (id === undefined) store.saveSetting("server_id", (id = randomBytes(6).toString("hex")));
 		this.#cookie = `hikidashi_${id}`;
 	}
 
-	/** 1回だけ使えるログイン用のパスを作る。前に作ったものは使えなくなる */
+	/** Creates a login path that works only once. Any path created earlier stops working */
 	loginPath(): string {
 		const code = secret();
 		this.#code = { hash: hashOf(code), expiresAt: Date.now() + CODE_AGE };
@@ -45,7 +50,7 @@ export class LocalAuth {
 		const code = new URL(request.url).searchParams.get("code") ?? "";
 		const expected = this.#code;
 		if (!expected || expected.expiresAt <= Date.now() || hashOf(code) !== expected.hash) {
-			return loginPage(403, "このログイン用の URL は、使用済みか期限切れです");
+			return loginPage(request, "used");
 		}
 		this.#code = undefined;
 		const session = secret();
@@ -64,16 +69,17 @@ export class LocalAuth {
 	}
 
 	async authenticate(request: Request): Promise<AuthResult> {
-		if (!isLocalHost(request.url)) return denied(403, "localhost 以外の名前では使えません");
+		if (!isLocalHost(request.url))
+			return denied(403, "This server can only be used through localhost");
 		const actor = request.headers.get("X-Hikidashi-Actor");
 		const authorization = request.headers.get("Authorization");
 		if (authorization !== null) {
 			const token = /^Bearer (.+)$/i.exec(authorization)?.[1] ?? "";
-			if (!isSame(token, this.#token)) return denied(401, "トークンが正しくありません");
-			// oauth を付けると、識別名を外してもブラウザとはみなされない
+			if (!isSame(token, this.#token)) return denied(401, "The token is not valid");
+			// With oauth set, a request is not treated as a browser even if it omits the actor name
 			return identify({ email: "local", oauth: {} }, actor);
 		}
-		if (!this.#hasSession(request)) return denied(401, `ログインしていません。${HOW_TO_LOGIN}`);
+		if (!this.#hasSession(request)) return denied(401, `Not logged in. ${HOW_TO_LOGIN}`);
 		return identify({ email: "local" }, actor);
 	}
 
@@ -93,20 +99,39 @@ export class LocalAuth {
 	}
 }
 
-/** ログインしていないブラウザに見せるページ */
-export const loginPage = (status: 401 | 403, message: string): Response =>
-	new Response(
-		`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>hikidashi</title>
+const LOGIN_PAGE = {
+	ja: {
+		missing: "ログインしていません",
+		used: "このログイン用の URL は、使用済みか期限切れです",
+		help: "hikidashi serve を動かしているターミナルで Enter キーを押すと、ログイン用の URL が出ます。ターミナルがなければ、serve を起動し直してください。",
+	},
+	en: {
+		missing: "You are not logged in",
+		used: "This login URL has already been used or has expired",
+		help: `${HOW_TO_LOGIN}. If the terminal is gone, start serve again.`,
+	},
+};
+
+/** Page shown to a browser that is not logged in */
+export function loginPage(request: Request, reason: "missing" | "used"): Response {
+	const languages = request.headers.get("Accept-Language") ?? "";
+	const language =
+		/(?:^|,)\s*(ja|en)\b/i.exec(languages)?.[1]?.toLowerCase() === "ja" ? "ja" : "en";
+	const text = LOGIN_PAGE[language];
+	return new Response(
+		`<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>hikidashi</title>
 <style>body{font:16px/1.8 system-ui,sans-serif;max-width:36rem;margin:20vh auto;padding:0 1.5rem}</style>
-<p><strong>${message}</strong></p><p>${HOW_TO_LOGIN}。端末がなければ、serve を起動し直してください。</p></html>`,
+<p><strong>${text[reason]}</strong></p><p>${text.help}</p></html>`,
 		{
-			status,
+			status: reason === "used" ? 403 : 401,
 			headers: {
 				"Content-Type": "text/html; charset=utf-8",
 				"Content-Security-Policy":
 					"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
 				"Cache-Control": "no-store",
+				Vary: "Accept-Language",
 				"X-Content-Type-Options": "nosniff",
 			},
 		},
 	);
+}

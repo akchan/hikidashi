@@ -1,7 +1,7 @@
 /**
- * 使っているライブラリの一覧を作り、ライセンスを調べる。
- *   node scripts/sbom.ts          sbom.cdx.json と DEPENDENCIES.md を書き直す
- *   node scripts/sbom.ts --check  書き直しが要るときと、ライセンスに問題があるときに失敗する
+ * Lists the libraries in use and checks their licenses.
+ *   node scripts/sbom.ts          rewrites sbom.cdx.json
+ *   node scripts/sbom.ts --check  fails if it needs rewriting or if there is a license problem
  */
 import { execFileSync } from "node:child_process";
 import { globSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,9 +9,8 @@ import { join } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..");
 const SBOM = "sbom.cdx.json";
-const LIST = "DEPENDENCIES.md";
 
-/** 著作権表示を残せば、組み込んで配れるライセンス */
+/** Licenses that allow bundling and redistribution as long as the copyright notice is kept */
 const PERMISSIVE = new Set([
 	"0BSD",
 	"Apache-2.0",
@@ -24,7 +23,10 @@ const PERMISSIVE = new Set([
 	"Unlicense",
 	"Zlib",
 ]);
-/** 開発用に限って認めるもの。成果物に入らないことを確認してから加える */
+/**
+ * Packages accepted for development use only. Before adding one, check that it does not end up in
+ * the build output
+ */
 const DEV_ONLY = [
 	{
 		name: /^lightningcss(-|$)/,
@@ -37,10 +39,10 @@ const DEV_ONLY = [
 		reason: "手元の開発サーバーが使う画像処理のライブラリ。成果物には入らない",
 	},
 ];
-/** 開発用の依存だが、作った CSS が成果物に入るもの */
+/** Development dependencies whose generated CSS ends up in the build output */
 const EMITTED = new Set(["tailwindcss", "daisyui"]);
 
-/** 直接使っているライブラリの用途。加えたり外したりしたら、ここも直す */
+/** What each direct dependency is used for. Update this when adding or removing one */
 const PURPOSES: Record<string, string> = {
 	"@cloudflare/vite-plugin": "開発サーバーとビルドで Worker を動かす",
 	"@cloudflare/vitest-plugin": "Worker と同じ環境でのテスト",
@@ -110,14 +112,15 @@ type Package = {
 };
 
 function readBom(): Bom {
-	// npm install -w などの指定が、環境変数で伝わらないようにする
+	// Keep options such as npm install -w from being passed on through environment variables
 	const env = Object.fromEntries(
 		Object.entries(process.env).filter(([key]) => !/^npm_/i.test(key)),
 	);
 	const args = ["sbom", "--package-lock-only", "--sbom-format", "cyclonedx"];
 	const text = execFileSync("npm", args, { cwd: ROOT, env, encoding: "utf8", maxBuffer: 1e8 });
 	const bom = JSON.parse(text) as Bom;
-	// 依存が同じなら、いつどこで作っても同じ内容にする
+	// Produce the same output whenever and wherever it is generated, as long as the dependencies are
+	// the same
 	delete bom.serialNumber;
 	delete bom.metadata.timestamp;
 	for (const tool of bom.metadata.tools ?? []) delete tool.version;
@@ -138,7 +141,7 @@ const isShipped = (c: Component): boolean =>
 	EMITTED.has(nameOf(c)) ||
 	!c.properties?.some((p) => p.name === "cdx:npm:package:development" && p.value === "true");
 
-/** OR はどれか1つ、AND はすべてが allowed に含まれればよい */
+/** For OR, one of the licenses must be allowed. For AND, all of them must be */
 const satisfies = (license: string, allowed: (id: string) => boolean): boolean =>
 	license
 		.replace(/[()]/g, "")
@@ -160,65 +163,37 @@ function problemsOf(components: Component[]): string[] {
 	});
 }
 
-function listOf(components: Component[], direct: Map<string, Direct>): string {
-	const unique = (values: string[]): string[] => [...new Set(values)].sort();
-	const table = (names: string[]): string[] => [
-		"| ライブラリ | 版 | ライセンス | 用途 | 使う場所 |",
-		"|---|---|---|---|---|",
-		...names.map((name) => {
-			const { actual = name, places } = direct.get(name) ?? {};
-			const found = components.filter((c) => nameOf(c) === actual);
-			const label = actual === name ? name : `${name}（実体は${actual}）`;
-			const versions = unique(found.map((c) => c.version)).join("、");
-			const licenses = unique(found.map(licenseOf)).join("、");
-			return `| ${label} | ${versions} | ${licenses} | ${PURPOSES[name] ?? "（未記入）"} | ${unique([...(places ?? [])]).join("、")} |`;
-		}),
-	];
-	const names = [...direct.keys()].sort();
-	const byLicense = (list: Component[]): string[] => {
-		const groups = Map.groupBy(list, licenseOf);
-		return [...groups]
-			.sort(([a, x], [b, y]) => y.length - x.length || (a < b ? -1 : 1))
-			.map(([license, found]) => {
-				const members = unique(found.map(nameOf));
-				const text = members.length > 12 ? `${members.length}個` : members.join("、");
-				return `| ${license} | ${text} |`;
-			});
-	};
-	const dev = components.filter((c) => !isShipped(c));
-	return [
-		"# 使っているライブラリ",
-		"",
-		"`npm run sbom`で作った一覧なので、直接は書き換えない。用途は`scripts/sbom.ts`に書く。間接的な依存も含むすべての一覧は、CycloneDX形式の`sbom.cdx.json`にある。",
-		"",
-		"## 成果物に入るもの",
-		"",
-		...table(names.filter((n) => direct.get(n)?.isRuntime)),
-		"",
-		`間接的な依存を含めると${components.length - dev.length}個。ライセンスの内訳は次のとおり。`,
-		"",
-		"| ライセンス | ライブラリ |",
-		"|---|---|",
-		...byLicense(components.filter(isShipped)),
-		"",
-		"## 開発だけに使うもの",
-		"",
-		...table(names.filter((n) => !direct.get(n)?.isRuntime)),
-		"",
-		`間接的な依存を含めると${dev.length}個（ほかのOS用のものも数える）。`,
-		"",
-		"次のライセンスには、改変や配布のときに守る条件があるので、開発用に限って認めている。",
-		"",
-		"| ライブラリ | ライセンス | 認める理由 |",
-		"|---|---|---|",
-		...DEV_ONLY.map((e) => {
-			const found = dev.filter((c) => e.name.test(nameOf(c)) && licenseOf(c).includes(e.license));
-			const [first = ""] = unique(found.map(nameOf));
-			const rest = found.length > 1 ? `など${found.length}個` : "";
-			return `| ${first}${rest} | ${e.license} | ${e.reason} |`;
-		}),
-		"",
-	].join("\n");
+function enrichComponents(components: Component[], direct: Map<string, Direct>): void {
+	const byActual = new Map<string, Array<{ name: string; info: Direct }>>();
+	for (const [name, info] of direct) {
+		const list = byActual.get(info.actual) ?? [];
+		list.push({ name, info });
+		byActual.set(info.actual, list);
+	}
+	for (const component of components) {
+		const pkg = nameOf(component);
+		if (isOwn(pkg)) continue;
+		const extras: Array<{ name: string; value: string }> = [];
+		const matched = byActual.get(pkg);
+		if (matched) {
+			const purposes = [...new Set(matched.map(({ name }) => PURPOSES[name]).filter(Boolean))];
+			const places = [...new Set(matched.flatMap(({ info }) => [...info.places]))].sort();
+			if (purposes.length > 0)
+				extras.push({ name: "hikidashi:purpose", value: purposes.join(" / ") });
+			if (places.length > 0) extras.push({ name: "hikidashi:places", value: places.join("、") });
+		}
+		if (!isShipped(component)) {
+			const license = licenseOf(component);
+			const reasons = DEV_ONLY.filter((e) => e.name.test(pkg) && license.includes(e.license)).map(
+				(e) => e.reason,
+			);
+			if (reasons.length > 0)
+				extras.push({ name: "hikidashi:dev-only-reason", value: [...new Set(reasons)].join(" / ") });
+		}
+		if (extras.length > 0) {
+			component.properties = [...(component.properties ?? []), ...extras];
+		}
+	}
 }
 
 const packages = ["package.json", ...globSync("packages/*/package.json", { cwd: ROOT })];
@@ -228,7 +203,7 @@ for (const file of packages) {
 	const info = JSON.parse(readFileSync(join(ROOT, file), "utf8")) as Package;
 	for (const [name, range] of Object.entries({ ...info.dependencies, ...info.devDependencies })) {
 		if (isOwn(name)) continue;
-		// 「npm:別の名前@版」と書くと、別のパッケージに差し替わる
+		// "npm:other-name@version" substitutes a different package
 		const actual = /^npm:(@?[^@]+)@/.exec(range)?.[1] ?? name;
 		const found = direct.get(name) ?? { places: new Set(), isRuntime: false, actual };
 		found.places.add(isOwn(info.name) ? info.name.replace("@hikidashi/", "") : "全体");
@@ -237,6 +212,7 @@ for (const file of packages) {
 	}
 }
 const bom = readBom();
+enrichComponents(bom.components, direct);
 const components = bom.components.filter((c) => !isOwn(nameOf(c)));
 const problems = problemsOf(components);
 for (const name of direct.keys())
@@ -245,18 +221,12 @@ for (const name of direct.keys())
 for (const name of Object.keys(PURPOSES))
 	if (!direct.has(name)) problems.push(`${name} は使っていないので、PURPOSES から消してください`);
 
-const outputs = [
-	[SBOM, `${JSON.stringify(bom, null, "\t")}\n`],
-	[LIST, listOf(components, direct)],
-] as const;
+const text = `${JSON.stringify(bom, null, "\t")}\n`;
 const isCheck = process.argv.includes("--check");
-for (const [name, text] of outputs) {
-	const path = join(ROOT, name);
-	if (!isCheck) writeFileSync(path, text);
-	else if (globSync(path).length === 0 || readFileSync(path, "utf8") !== text)
-		problems.push(`${name} が今の依存と違います。npm run sbom で作り直してください`);
-}
+const path = join(ROOT, SBOM);
+if (!isCheck) writeFileSync(path, text);
+else if (globSync(path).length === 0 || readFileSync(path, "utf8") !== text)
+	problems.push(`${SBOM} が今の依存と違います。npm run sbom で作り直してください`);
 for (const problem of problems) console.error(problem);
-// npm install のあとの自動実行では、知らせるだけにする
 if (isCheck && problems.length > 0) process.exitCode = 1;
 if (problems.length === 0) console.log(`ライブラリ ${components.length}個、ライセンスの問題なし`);

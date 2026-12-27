@@ -1,24 +1,30 @@
-// 手元で動かすサーバー（hikidashi serve）の起動と、つなぐときのトークン
+// Starts the local server (hikidashi serve) and manages the token used to connect to it
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
-import { dataDir, readStore, updateStore, withLock, type Local } from "./store.ts";
+import { dataDir, readStore, updateStore, withLock, type Config, type Local } from "./store.ts";
 
 export const DEFAULT_PORT = 4177;
 
-/** 手元のほかのサーバーに渡さないように、最後に serve が待ち受けたアドレスのときだけ返す */
+/**
+ * Returns the token only for the address serve last listened on, so that it is never sent to
+ * another local server
+ */
 export async function localToken(url: string): Promise<string | undefined> {
 	const { token, port } = await readStore<Local>("local");
 	const { origin } = new URL(url);
 	const served = `http://127.0.0.1:${port}`;
 	if (origin === `http://localhost:${port}`) {
 		throw new Error(
-			`localhost は別のサーバーにつながることがあります。hikidashi login ${served} を実行してください`,
+			`localhost can lead to a different server. Run: hikidashi login ${served}`,
 		);
 	}
 	return origin === served ? token : undefined;
 }
 
-/** 「off」か1以上の整数。null は消さないことを表す。正しくなければ undefined */
+/**
+ * Accepts "off" or an integer of 1 or more. null means documents are never deleted, and undefined
+ * means the value is invalid
+ */
 export function parseRetention(value: string): number | null | undefined {
 	if (value === "off") return null;
 	return /^[1-9]\d{0,4}$/.test(value) ? Number(value) : undefined;
@@ -28,7 +34,7 @@ export async function runServe(
 	options: { port: number; retentionDays: number | null | undefined; resetAuth: boolean },
 	out: (line: string) => void,
 ): Promise<boolean> {
-	// 画面のライブラリなどを、ほかのコマンドでは読み込まない
+	// Load the server lazily so that other commands do not pull in the UI libraries and so on
 	const { serve } = await import("@hikidashi/server/local");
 	const saved = (await readStore<Local>("local")).token;
 	const token = options.resetAuth || !saved ? randomBytes(32).toString("base64url") : saved;
@@ -39,37 +45,45 @@ export async function runServe(
 		retentionDays: options.retentionDays,
 		resetSessions: options.resetAuth,
 		confirmDeletion: async (count) => {
-			const question = `自動削除を${options.retentionDays}日にすると、${count}件の文書がすぐに消え、元に戻せません。`;
+			const days = options.retentionDays === 1 ? "1 day" : `${options.retentionDays} days`;
+			const documents = count === 1 ? "1 document" : `${count} documents`;
+			const question = `Setting automatic deletion to ${days} will permanently delete ${documents} right away.`;
 			if (!process.stdin.isTTY) {
-				out(`${question}端末から実行して、確認に答えてください。`);
+				out(`${question} Run this command in a terminal to confirm.`);
 				return false;
 			}
 			const prompt = createInterface({ input: process.stdin, output: process.stdout });
-			const answer = await prompt.question(`${question}続けますか？（y/N）`);
+			const answer = await prompt.question(`${question} Continue? (y/N) `);
 			prompt.close();
 			return /^y(es)?$/i.test(answer.trim());
 		},
 	});
 	if (!server) {
-		out("設定を変えずに終了しました");
+		out("Exited without changing any settings");
 		return false;
 	}
 	await withLock("local", () => updateStore<Local>("local", () => ({ token, port: server.port })));
 
-	const showLogin = (): void => out(`ログイン用の URL（10分以内に1回だけ使えます）：\n  ${server.loginUrl()}`);
-	out(`起動しました：${server.url}`);
-	out(`データ：${dataDir()}`);
+	const showLogin = (): void =>
+		out(`Open this URL in your browser to sign in (works once, expires in 10 minutes):\n  ${server.loginUrl()}`);
+	out(`Listening on ${server.url}`);
+	out(`Data: ${dataDir()}`);
 	out(
 		server.retentionDays === null
-			? "自動削除：しない"
-			: `自動削除：最後の更新から${server.retentionDays}日`,
+			? "Automatic deletion: off"
+			: `Automatic deletion: ${server.retentionDays} ${server.retentionDays === 1 ? "day" : "days"} after the last update`,
 	);
 	showLogin();
-	out(`CLI の送り先をここにするには、別の端末で hikidashi login ${server.url} を実行してください`);
+	const configured = (await readStore<Config>("config")).url;
+	if (configured && configured !== server.url) {
+		out(
+			`Note: CLI is currently configured for ${configured}. Set HIKIDASHI_URL=${server.url} (or run hikidashi login ${server.url}) to target this local server.`,
+		);
+	}
 	if (process.stdin.isTTY) {
-		out("Enter キーで新しいログイン用の URL を出し、Ctrl+C で終了します");
+		out("Press Enter for a new login URL, or Ctrl+C to quit");
 		process.stdin.on("data", showLogin);
-		// 確認の質問に答えたあとは、入力が止まっている
+		// stdin is paused after the confirmation prompt has been answered
 		process.stdin.resume();
 	}
 	await new Promise<void>((done) => {

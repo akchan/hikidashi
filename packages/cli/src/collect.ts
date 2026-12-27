@@ -1,9 +1,10 @@
-// 文書と、参照している画像・CSS を手元のファイルから集める
+// Collects a document and the images and CSS it references from local files
 import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, extname, relative, resolve, sep, isAbsolute } from "node:path";
 import { MAX_ITEM_BYTES, extractDataUris, sha256, type Asset, type DocumentFormat } from "@hikidashi/core";
-import { cssRefs, htmlTitle, localRefs } from "@hikidashi/core/html";
+import { cssRefs, htmlTitle, localRefs, outsideRefs } from "@hikidashi/core/html";
 import { markdownTitle, markdownToHtml } from "@hikidashi/core/markdown";
+import { explain } from "./errors.ts";
 
 const TYPES: Record<string, string> = {
 	".png": "image/png",
@@ -38,16 +39,36 @@ export type Collected = {
 	warnings: string[];
 };
 
-/** 指定したフォルダの中のファイルだけを許す。roots がなければ制限しない */
+/** Allows only files inside the given folders. No restriction applies if roots is omitted */
 async function allowed(file: string, roots: string[] | undefined): Promise<string> {
-	const path = await realpath(resolve(file));
+	const path = await realpath(resolve(file)).catch((error: unknown) => {
+		throw explain(error, file);
+	});
 	if (roots && !roots.some((root) => isInside(root, path))) {
-		throw new Error(`${file} は、起動時に指定したフォルダ（${roots.join("、")}）の外にあるので送れません`);
+		throw new Error(
+			`${file} cannot be sent, because it is outside the allowed folders (${roots.join(", ")}). Pass --root <folder> or re-run hikidashi setup --root <folder> to allow it`,
+		);
 	}
 	return path;
 }
 
-/** 提案する画像を読む。本文から参照する名前は、元のファイル名と中身のハッシュから作る */
+const read = (path: string): Promise<Buffer> =>
+	readFile(path).catch((error: unknown) => {
+		throw explain(error, path);
+	});
+
+function decode(data: Uint8Array, file: string): string {
+	try {
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+	} catch {
+		throw new Error(`${file} cannot be sent, because it is not in UTF-8. Save it as UTF-8 and try again`);
+	}
+}
+
+/**
+ * Reads an image for a proposal. The name used to reference it from the content is built from the
+ * original file name and a hash of the data
+ */
 export async function readImage(
 	file: string,
 	roots?: string[],
@@ -55,9 +76,9 @@ export async function readImage(
 	const path = await allowed(file, roots);
 	const extension = extname(path).toLowerCase();
 	const type = TYPES[extension];
-	if (!type?.startsWith("image/")) throw new Error("画像ではないので送れません");
-	const data = new Uint8Array(await readFile(path));
-	if (data.byteLength > MAX_ITEM_BYTES) throw new Error("1件の上限（7.5MB）を超えています");
+	if (!type?.startsWith("image/")) throw new Error(`${file} cannot be sent, because it is not an image`);
+	const data = new Uint8Array(await read(path));
+	if (data.byteLength > MAX_ITEM_BYTES) throw new Error(`${file} exceeds the limit of 7.5 MB`);
 	const hash = await sha256(data);
 	const name = basename(path, extname(path)).replace(/[^\p{L}\p{N}_-]+/gu, "-");
 	return { asset: { ref: `images/${name}-${hash.slice(0, 8)}${extension}`, hash, type }, data };
@@ -71,11 +92,11 @@ export async function collect(file: string, roots?: string[]): Promise<Collected
 		: [".html", ".htm"].includes(extension)
 			? "html"
 			: undefined;
-	if (!format) throw new Error("送れるのは .html、.htm、.md、.markdown だけです");
-	const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await readFile(path));
+	if (!format) throw new Error("Only .html, .htm, .md, and .markdown files can be pushed");
+	const source = decode(await read(path), file);
 	const { content, blobs: embedded } = await extractDataUris(source);
 	if (Buffer.byteLength(content) > MAX_ITEM_BYTES) {
-		throw new Error("埋め込み画像を除いた本文が、1件の上限（7.5MB）を超えています");
+		throw new Error("The content exceeds the limit of 7.5 MB, even without its embedded images");
 	}
 
 	const assets: Asset[] = [];
@@ -87,37 +108,38 @@ export async function collect(file: string, roots?: string[]): Promise<Collected
 	};
 	for (const blob of embedded) {
 		if (blob.data.byteLength > MAX_ITEM_BYTES) {
-			throw new Error("埋め込み画像に、1件の上限（7.5MB）を超えるものがあります");
+			throw new Error("An embedded image exceeds the limit of 7.5 MB");
 		}
 		add(blob.ref, blob.type, blob.hash, blob.data);
 	}
 
 	const folder = dirname(path);
-	const queue = localRefs(format === "markdown" ? markdownToHtml(content) : content);
+	const html = format === "markdown" ? markdownToHtml(content) : content;
+	const queue = localRefs(html);
 	const seen = new Set<string>();
 	for (let ref = queue.shift(); ref !== undefined; ref = queue.shift()) {
 		if (seen.has(ref)) continue;
 		seen.add(ref);
 		const type = TYPES[extname(ref).toLowerCase()];
 		if (!type) {
-			warnings.push(`${ref}：対応していない種類のファイルなので送りません`);
+			warnings.push(`${ref}: not sent, because this type of file is not supported`);
 			continue;
 		}
 		let data: Uint8Array;
 		try {
 			const target = await realpath(resolve(folder, ref));
-			// 資料に ../../ などと書かれていても、フォルダの外のファイルは送らない
+			// Never send files outside the folder, even if the document contains paths like ../../
 			if (!isInside(folder, target)) {
-				warnings.push(`${ref}：文書のフォルダの外にあるので送りません`);
+				warnings.push(`${ref}: not sent, because it is outside the folder of the document`);
 				continue;
 			}
 			data = new Uint8Array(await readFile(target));
 		} catch {
-			warnings.push(`${ref}：読めません`);
+			warnings.push(`${ref}: could not be read`);
 			continue;
 		}
 		if (data.byteLength > MAX_ITEM_BYTES) {
-			warnings.push(`${ref}：1件の上限（7.5MB）を超えているので送りません`);
+			warnings.push(`${ref}: not sent, because it exceeds the limit of 7.5 MB`);
 			continue;
 		}
 		add(ref, type, await sha256(data), data);
@@ -125,6 +147,11 @@ export async function collect(file: string, roots?: string[]): Promise<Collected
 			const base = dirname(ref);
 			queue.push(...cssRefs(new TextDecoder().decode(data), base === "." ? "" : base));
 		}
+	}
+
+	for (const ref of outsideRefs(html)) {
+		const name = ref.length > 200 ? `${ref.slice(0, 200)}...` : ref;
+		warnings.push(`${name}: the browser will not show it, because it is not loaded from outside the folder of the document. Save it next to the document and refer to it with a relative path`);
 	}
 
 	const title = (format === "markdown" ? markdownTitle(content) : htmlTitle(content)) ?? basename(path);

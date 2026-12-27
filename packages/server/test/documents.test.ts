@@ -105,3 +105,27 @@ describe("自動削除", () => {
 		expect(Math.abs((next ?? 0) - (Date.now() + DAY))).toBeLessThan(60_000);
 	});
 });
+
+it("以前に CRLF のまま保存した Markdown も、LF にそろえて読み、提案を承認できる", async () => {
+	const content = "一行目。\n二行目。\n三行目。\n";
+	const made = await push({ format: "markdown", content });
+	const { id } = await made.json<{ id: string }>();
+	const body = JSON.stringify({ edits: [{ before: "二行目。", after: "二行目。追記。" }] });
+	const post = (path: string, data: string) =>
+		request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: data });
+	await post(`/api/documents/${id}/suggestions`, body);
+	await sql(
+		"UPDATE versions SET content = replace(content, char(10), char(13, 10)) WHERE document_id = ?",
+		id,
+	);
+	await sql(`UPDATE proposals SET edit = replace(edit, '\\n', '\\r\\n') WHERE document_id = ?`, id);
+	const read = async (version: number) =>
+		(await call(`/api/documents/${id}/versions/${version}`)).json<{ content: string }>();
+	expect((await read(1)).content).toBe(content);
+	const { proposals } = await (
+		await call(`/api/documents/${id}`)
+	).json<{ proposals: Array<{ id: string }> }>();
+	const decision = JSON.stringify({ decision: "approved" });
+	expect((await post(`/api/proposals/${proposals[0]?.id}/decision`, decision)).status).toBe(200);
+	expect((await read(2)).content).toBe("一行目。\n二行目。追記。\n三行目。\n");
+});

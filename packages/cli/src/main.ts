@@ -3,46 +3,60 @@ import { realpath } from "node:fs/promises";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { actorSchema } from "@hikidashi/core";
+import { BROWSER, UNTITLED, actorSchema } from "@hikidashi/core";
 import { documentId } from "@hikidashi/core/mcp";
 import { Api } from "./api.ts";
+import { explain } from "./errors.ts";
 import { serveMcp } from "./mcp.ts";
 import { isLocal, login, normalizeUrl } from "./oauth.ts";
 import { exportHistory, pull } from "./pull.ts";
-import { ConflictError, push } from "./push.ts";
+import { ConflictError, describeLost, push } from "./push.ts";
 import { DEFAULT_PORT, parseRetention, runServe } from "./serve.ts";
+import { describeSetup, parseTarget, runSetup, SETUP_TARGETS, type SetupTarget } from "./setup.ts";
 import { describeStatus } from "./status.ts";
-import { readStore, updateStore, withLock, type Config, type Seen } from "./store.ts";
+import { readStore, updateStore, withLock, type Config, type Local, type Seen } from "./store.ts";
 import { describeEvent, watch } from "./watch.ts";
 
-const USAGE = `使い方：
-  hikidashi login <URL>      ログインする
-  hikidashi push <file>      文書と、参照している画像・CSS を送り、URL を出す
-  hikidashi pull <文書>      本文と画像をファイルに取り出す
-  hikidashi list             文書の一覧と、未処理の件数を出す
-  hikidashi status <文書>    未処理のコメント・提案と、自分が書き換えた箇所を出す
-  hikidashi watch [文書]     新しいコメントや判断を1行ずつ出し続ける
-  hikidashi export <文書>    版・コメント・提案をすべて JSON に書き出す
-  hikidashi mcp              標準入出力の MCP サーバーとして動く
-  hikidashi serve            Cloudflare を使わず、手元でサーバーを動かす
+const USAGE = `Usage:
+  hikidashi login <URL>        Log in to a Cloudflare server (not needed for hikidashi serve)
+  hikidashi push <file>        Push a document with the images and CSS it uses, and print its URL
+  hikidashi pull <document>    Write the content and images to files
+  hikidashi list               List the documents and what is pending in each
+  hikidashi status <document>  Show open comments, pending proposals, and edits made by the user
+  hikidashi watch [document]   Keep printing new comments and decisions, one per line
+  hikidashi export <document>  Write all versions, comments, and proposals to a JSON file
+  hikidashi mcp                Run as an MCP server over stdio
+  hikidashi serve              Run the server on this computer, without Cloudflare
+  hikidashi setup              Configure MCP and the hikidashi skill for AI clients
 
-<文書> には、ID、URL、push したファイルのパスのどれかを指定する。
+<document> is an ID, a URL, or the path of a file you have pushed.
 
-オプション：
-  --actor <名前>     誰の操作か（例：claude-code）。環境変数 HIKIDASHI_ACTOR でも指定できる
-  --base <版>        push：取り込み済みのサーバーの版を指定する
-  --out <パス>       pull、export：書き出す場所を指定する
-  --force            pull：手元だけの変更があっても上書きする
-  --all              watch：AI の操作も出す
-  --once             watch：1件出したら終わる
-  --root <フォルダ>  mcp：送ってよいファイルのあるフォルダ。複数指定できる。省略すると今のフォルダ
-  --json             結果を JSON で出す
-  --port <番号>      serve：待ち受けるポート。省略すると${DEFAULT_PORT}
-  --retention <日数> serve：最後の更新から何日で文書を消すか。off なら消さない。
-                     次からは省略しても同じ設定になる（最初は60日）
-  --reset-auth       serve：ブラウザのログインと CLI のトークンをすべて無効にして、作り直す
+Options:
+  --actor <name>      Who is making the change, such as claude-code. You can also set
+                      HIKIDASHI_ACTOR
+  --base <version>    push: the version on the server that you have already merged
+  --discard-user-edits
+                      push: allow the push to undo what the user wrote in the browser. Push
+                      without it first, and add it only when all the places that are listed are
+                      changes the user asked for
+  --out <path>        pull, export: where to write
+  --force             pull: overwrite the files even if they have local changes
+  --all               watch: include what AIs do
+  --once              watch: exit after one event
+  --root <folder>     mcp, setup: a folder whose files may be sent. Can be repeated. Defaults to
+                      the client workspace or current folder
+  --target <client>   setup: client to configure (${SETUP_TARGETS.join(", ")}). Can be repeated.
+                      Defaults to auto-detecting installed clients
+  --remote <URL>      setup: configure a remote Cloudflare Workers /mcp URL instead of local stdio
+  --dry-run           setup: print changes without modifying any files
+  --uninstall         setup: remove hikidashi MCP entries and installed skills
+  --json              Print the result as JSON
+  --port <number>     serve: port to listen on. Defaults to ${DEFAULT_PORT}
+  --retention <days>  serve: delete documents this many days after their last update, or off to
+                      keep them. The setting is remembered (60 days at first)
+  --reset-auth        serve: invalidate every browser login and the CLI token, and create a new token
 
-環境変数 HIKIDASHI_URL で、送り先の URL を一時的に変えられる。`;
+Set HIKIDASHI_URL to use a different server for one command.`;
 
 const DAY = 24 * 60 * 60 * 1000;
 const out = (line: string): void => void process.stdout.write(`${line}\n`);
@@ -52,21 +66,27 @@ class UsageError extends Error {}
 
 function actorName(value: string | undefined): string {
 	const name = value ?? process.env["HIKIDASHI_ACTOR"];
-	if (!name) throw new UsageError("--actor か環境変数 HIKIDASHI_ACTOR で、誰の操作かを指定してください");
+	if (!name) throw new UsageError("Specify who is making the change with --actor or HIKIDASHI_ACTOR");
 	const actor = `${name}@${hostname()}`;
 	if (!actorSchema.safeParse(actor).success) {
-		throw new UsageError("名前に使えるのは、半角の英数字と . _ - だけです");
+		throw new UsageError("The name can contain only letters, digits, and . _ -");
 	}
 	return actor;
 }
 
 async function serverUrl(): Promise<string> {
-	const url = process.env["HIKIDASHI_URL"] ?? (await readStore<Config>("config")).url;
-	if (!url) throw new UsageError("送り先がありません。hikidashi login <URL> を実行してください");
-	return normalizeUrl(url);
+	const configured = process.env["HIKIDASHI_URL"] ?? (await readStore<Config>("config")).url;
+	if (configured) return normalizeUrl(configured);
+	const local = await readStore<Local>("local");
+	if (local.port !== undefined) return `http://127.0.0.1:${local.port}`;
+	throw new UsageError(
+		"No server is set. Start hikidashi serve, or log in to a Cloudflare server with: hikidashi login <URL>",
+	);
 }
 
-/** ID、URL、push したファイルのパスから、文書の ID を求める */
+const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+/** Resolves an ID, a URL, or the path of a pushed file to a document ID */
 async function resolveDocument(url: string, value: string): Promise<string> {
 	if (/^https?:/.test(value)) return documentId(value);
 	const path = await realpath(resolve(value)).catch(() => resolve(value));
@@ -80,11 +100,16 @@ async function main(args: string[]): Promise<void> {
 		options: {
 			actor: { type: "string" },
 			base: { type: "string" },
+			"discard-user-edits": { type: "boolean", default: false },
 			out: { type: "string" },
 			force: { type: "boolean", default: false },
 			all: { type: "boolean", default: false },
 			once: { type: "boolean", default: false },
 			root: { type: "string", multiple: true },
+			target: { type: "string", multiple: true },
+			remote: { type: "string" },
+			"dry-run": { type: "boolean", default: false },
+			uninstall: { type: "boolean", default: false },
 			json: { type: "boolean", default: false },
 			port: { type: "string" },
 			retention: { type: "string" },
@@ -97,47 +122,62 @@ async function main(args: string[]): Promise<void> {
 		out(USAGE);
 		return;
 	}
-	if (rest.length > 0) throw new UsageError("引数が多すぎます");
+	if (rest.length > 0) throw new UsageError("Too many arguments");
 
 	if (command === "login") {
-		if (!target) throw new UsageError("URL を指定してください");
+		if (!target) throw new UsageError("Specify a URL");
 		const url = normalizeUrl(target);
+		if (!isLocal(url)) await login(url, note);
+		const me = await new Api(url, `login@${hostname()}`).me();
+		// Change the destination only after confirming that the server can be used
 		if (isLocal(url)) {
 			await withLock("config", () => updateStore<Config>("config", (c) => ({ ...c, url })));
-		} else {
-			await login(url, note);
 		}
-		const me = await new Api(url, `login@${hostname()}`).me();
 		if (!me.oauth && !isLocal(url)) {
-			note("警告：Access の JWT に oauth がありません。CLI とブラウザを区別できない状態です");
+			note("Warning: The Cloudflare Access JWT has no oauth claim, so the server cannot tell the CLI from a browser");
 		}
-		out(`ログインしました：${url}`);
+		out(`Logged in to ${url}`);
 		return;
 	}
 	if (command === "serve") {
-		if (target) throw new UsageError("引数が多すぎます");
+		if (target) throw new UsageError("Too many arguments");
 		const port = Number(values.port ?? DEFAULT_PORT);
 		if (!(Number.isInteger(port) && port > 0 && port < 65536)) {
-			throw new UsageError("--port には1から65535の番号を指定してください");
+			throw new UsageError("--port must be a number from 1 to 65535");
 		}
 		const retentionDays = values.retention === undefined ? undefined : parseRetention(values.retention);
 		if (values.retention !== undefined && retentionDays === undefined) {
-			throw new UsageError("--retention には1以上の日数か off を指定してください");
+			throw new UsageError("--retention must be a number of days (1 or more) or off");
 		}
 		if (!(await runServe({ port, retentionDays, resetAuth: values["reset-auth"] }, out))) process.exitCode = 1;
 		return;
 	}
 	if (command === "push") {
-		if (!target) throw new UsageError("ファイルを指定してください");
+		if (!target) throw new UsageError("Specify a file");
 		const base = values.base === undefined ? undefined : Number(values.base);
 		if (base !== undefined && !(Number.isInteger(base) && base > 0)) {
-			throw new UsageError("--base には版の番号を指定してください");
+			throw new UsageError("--base must be a version number");
 		}
 		const api = new Api(await serverUrl(), actorName(values.actor));
-		const result = await push(api, target, { base }, (w) => note(`警告：${w}`));
+		const options = { base, discardUserEdits: values["discard-user-edits"] };
+		const { result, replaced } = await push(api, target, options, (w) => note(`Warning: ${w}`)).catch(
+			(error: unknown) => {
+				if (values.json && error instanceof ConflictError) {
+					const { refusal, path, seen, images } = error.remote;
+					const { error: reason, id, currentVersion } = refusal;
+					const lost = refusal.error === "user_edits" ? { edits: refusal.edits, images } : {};
+					out(JSON.stringify({ error: reason, id, currentVersion, baseVersion: seen, savedTo: path, ...lost }));
+				}
+				throw error;
+			},
+		);
 		if (values.json) out(JSON.stringify(result));
 		else {
-			if (result.unchanged) note(`変更はありません（版${result.version}）`);
+			if (result.unchanged) note(`No changes (version ${result.version})`);
+			if (result.discarded) {
+				note("The push undid these edits of the user:");
+				for (const line of describeLost(replaced ?? 0, result.discarded)) note(line);
+			}
 			out(result.url);
 		}
 		return;
@@ -151,17 +191,38 @@ async function main(args: string[]): Promise<void> {
 		}
 		for (const d of documents) {
 			const isExpiring = d.expiresAt !== null && Math.ceil((d.expiresAt - Date.now()) / DAY) <= 7;
-			const expiry = isExpiring ? `\t${new Date(d.expiresAt ?? 0).toLocaleDateString("ja-JP")}に自動削除` : "";
-			const counts = `提案${d.pendingProposals}\tコメント${d.openComments}`;
-			out(`${d.id}\t版${d.latestVersion}\t${counts}\t${d.title}\t${d.sourceHost}:${d.sourcePath}${expiry}`);
+			const expiry = isExpiring ? `\tdeletes on ${new Date(d.expiresAt ?? 0).toLocaleDateString("en-US")}` : "";
+			const source = d.sourceHost ? `${d.sourceHost}:${d.sourcePath}` : BROWSER;
+			const counts = `${count(d.pendingProposals, "proposal")}\t${count(d.openComments, "comment")}`;
+			out(`${d.id}\tv${d.latestVersion}\t${counts}\t${d.title || UNTITLED}\t${source}${expiry}`);
 		}
 		return;
 	}
 	if (command === "mcp") {
-		if (target) throw new UsageError("引数が多すぎます");
+		if (target) throw new UsageError("Too many arguments");
 		const actor = values.actor ?? process.env["HIKIDASHI_ACTOR"];
 		if (actor) actorName(actor);
-		await serveMcp(await serverUrl(), actor, values.root ?? ["."], note);
+		await serveMcp(serverUrl, actor, values.root, note);
+		return;
+	}
+	if (command === "setup") {
+		if (target) throw new UsageError("Too many arguments");
+		const parsedTargets: SetupTarget[] = [];
+		for (const raw of values.target ?? []) {
+			const parsed = parseTarget(raw);
+			if (!parsed) {
+				throw new UsageError(`Unknown target: ${raw}. Use one of: ${SETUP_TARGETS.join(", ")}`);
+			}
+			parsedTargets.push(parsed);
+		}
+		const result = await runSetup({
+			targets: parsedTargets.length > 0 ? parsedTargets : undefined,
+			remoteUrl: values.remote,
+			roots: values.root,
+			dryRun: values["dry-run"],
+			uninstall: values.uninstall,
+		});
+		out(values.json ? JSON.stringify(result) : describeSetup(result));
 		return;
 	}
 	if (command === "watch") {
@@ -179,7 +240,7 @@ async function main(args: string[]): Promise<void> {
 		return;
 	}
 	if (command === "status" || command === "pull" || command === "export") {
-		if (!target) throw new UsageError("文書を指定してください");
+		if (!target) throw new UsageError("Specify a document");
 		const api = new Api(await serverUrl(), actorName(values.actor));
 		const id = await resolveDocument(api.url, target);
 		if (command === "status") {
@@ -189,20 +250,21 @@ async function main(args: string[]): Promise<void> {
 			const pulled = await pull(api, id, { out: values.out, force: values.force });
 			if (values.json) out(JSON.stringify(pulled));
 			else {
-				if (pulled.unchanged) note(`変更はありません（版${pulled.version}）`);
+				if (pulled.unchanged) note(`No changes (version ${pulled.version})`);
 				out(pulled.path);
 			}
 		} else out(await exportHistory(api, id, values.out ?? `${id}.json`));
 		return;
 	}
-	throw new UsageError(`${command} というコマンドはありません`);
+	throw new UsageError(`Unknown command: ${command}`);
 }
 
 try {
 	await main(process.argv.slice(2));
-} catch (error) {
+} catch (thrown) {
+	const error = explain(thrown);
 	const message = error instanceof Error ? error.message : String(error);
-	const cause = error instanceof Error && error.cause instanceof Error ? `（${error.cause.message}）` : "";
+	const cause = error instanceof Error && error.cause instanceof Error ? ` (${error.cause.message})` : "";
 	note(`${message}${cause}`);
 	const isUsage =
 		error instanceof UsageError ||

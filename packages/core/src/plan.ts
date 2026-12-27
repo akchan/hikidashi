@@ -1,7 +1,9 @@
-// AI が渡した変更の一覧を、本文での位置が決まった提案にする。
-// 決まらないものは作らず、直し方が分かる理由を付けて返す（docx-redline-axi の planner.py を参考にした）。
+// Turns a list of edits from an AI into proposals with a definite position in the content.
+// Edits that cannot be located are not created, and are returned with a reason that explains how to
+// fix them (modeled on planner.py in docx-redline-axi).
+import { CONFLICTS, isConflicting } from "./conflict.ts";
 import { diffRegions, resolveSplit, type SplitMode } from "./diff.ts";
-import { locateEdit, makeEdit, occurrences } from "./locate.ts";
+import { locateEdit, makeEdit, occurrences, textAfter, textBefore, toLf } from "./locate.ts";
 import type { Edit, Proposal } from "./schema.ts";
 
 export type EditRequest = {
@@ -9,7 +11,7 @@ export type EditRequest = {
 	new_text: string;
 	reason?: string | undefined;
 	replace_all?: boolean | undefined;
-	/** 探す行。例：12、12-20、3,10-12、120- */
+	/** Lines to search, such as 12, 12-20, 3,10-12, or 120- */
 	lines?: string | undefined;
 };
 export const LINES = /^\d+(-\d*)?(,\d+(-\d*)?)*$/;
@@ -27,23 +29,28 @@ export type Skipped = {
 	code: SkipCode;
 	detail: string;
 	occurrences?: Occurrence[];
+	/** The pending proposals that the edit conflicts with */
+	proposals?: Array<{ id: string; author: string; old_text: string; new_text: string }>;
 };
 export type Planned = {
 	index: number;
 	line: number;
 	edit: Edit;
 	reason: string;
-	changes: Array<{ delete: string; insert: string }>;
-	/** 対象の範囲が重なる未処理の提案。先にどちらかが承認されると、もう一方は承認できなくなる */
-	overlaps: string[];
+	changes: Array<{ old_text: string; new_text: string }>;
 };
 
 const CONTEXT = 20;
 const MAX_QUOTED = 10;
 export const MAX_PLACES = 200;
 
+const times = (n: number): string => (n === 1 ? "once" : `${n} times`);
+
 type Span = { start: number; end: number };
-/** 挿入（長さ0）は、触れているだけでも前後が決まらないので重なりとみなす */
+/**
+ * An insertion (length 0) counts as overlapping even if it only touches the other range, because
+ * their order would be ambiguous
+ */
 const overlaps = (a: Span, b: Span): boolean =>
 	a.start === a.end || b.start === b.end
 		? a.start <= b.end && b.start <= a.end
@@ -72,8 +79,17 @@ const isInLines = (lines: string, line: number): boolean =>
 		return line >= Number(from) && (to === undefined ? line === Number(from) : !to || line <= +to);
 	});
 
-/** 記号と空白を除いた文字。AI が画面の文字を写したときに、それと気付けるようにする */
+/**
+ * Text without markup or whitespace. Used to recognize when an AI has copied the text as displayed
+ * in the UI
+ */
 const plain = (text: string): string => text.replace(/<[^>]*>|[*_`~\s]/g, "");
+
+/**
+ * Text copied from a local file can contain CRLF even when the stored content uses LF
+ */
+const textsOf = (content: string, { old_text: before, new_text: after }: EditRequest) =>
+	content.includes("\r") ? ([before, after] as const) : ([toLf(before), toLf(after)] as const);
 
 export function planEdits(
 	content: string,
@@ -85,52 +101,53 @@ export function planEdits(
 	const skipped: Skipped[] = [];
 	const found: Array<Span & { index: number; request: EditRequest }> = [];
 	for (const [index, request] of requests.entries()) {
-		const { old_text: before, new_text: after, lines } = request;
+		const { lines } = request;
+		const [before, after] = textsOf(content, request);
 		const skip = (code: SkipCode, detail: string, places?: number[]): void => {
 			const quoted = places?.slice(0, MAX_QUOTED).map((at) => ({
 				line: lineOf(at),
-				before: content.slice(Math.max(0, at - CONTEXT), at),
-				after: content.slice(at + before.length, at + before.length + CONTEXT),
+				before: textBefore(content, at, CONTEXT),
+				after: textAfter(content, at + before.length, CONTEXT),
 			}));
 			skipped.push({ index, code, detail, ...(quoted ? { occurrences: quoted } : {}) });
 		};
 		if (before === after) {
-			skip("no_change", "old_text と new_text が同じです");
+			skip("no_change", "old_text and new_text are the same");
 			continue;
 		}
 		const all = occurrences(content, before);
 		const places = lines ? all.filter((at) => isInLines(lines, lineOf(at))) : all;
 		if (places.length === 0) {
 			if (all.length > 0) {
-				skip("not_found", `${lines}行目にはありません。ほかの行に${all.length}か所あります`, all);
+				skip("not_found", `Not found in lines ${lines}, but it appears ${times(all.length)} in other lines`, all);
 			} else if (plain(before) !== "" && plain(content).includes(plain(before))) {
 				skip(
 					"not_found",
-					"文字は本文にありますが、間のタグ、記号、空白、改行が違います。read_document の content からそのまま写してください",
+					"The words are in the document, but the tags, markup, spaces, or line breaks between them differ. Copy the text exactly from the content that read_document returns",
 				);
-			} else skip("not_found", "本文にありません。read_document で今の本文を読み直してください");
+			} else skip("not_found", "Not found in the document. Read the current content again with read_document");
 			continue;
 		}
 		if (places.length > 1 && !request.replace_all) {
 			skip(
 				"ambiguous",
-				`${places.length}か所あります。old_text に前後の文を加えるか、lines で行を絞るか、すべて変えるなら replace_all を true にしてください`,
+				`Found ${places.length} matches. Add surrounding text to old_text, limit the search with lines, or set replace_all to true to change them all`,
 				places,
 			);
 			continue;
 		}
 		if (places.length > MAX_PLACES) {
-			skip("ambiguous", `${places.length}か所あります。一度に提案できるのは${MAX_PLACES}か所までです`);
+			skip("ambiguous", `Found ${places.length} matches. At most ${MAX_PLACES} can be proposed at once`);
 			continue;
 		}
 		if (places.some((at, i) => i > 0 && at - (places[i - 1] ?? 0) < before.length)) {
-			skip("conflict", "old_text の一致する箇所どうしが重なっています。old_text を長くしてください", places);
+			skip("conflict", "The matches of old_text overlap each other. Use a longer old_text", places);
 			continue;
 		}
 		for (const start of places) found.push({ index, request, start, end: start + before.length });
 	}
 
-	// 重なったものは、どれを優先するかを決めずに、すべて返す
+	// Return every conflicting edit instead of deciding which one takes priority
 	const conflicts = new Map<number, Set<number>>();
 	const sorted = [...found].sort((a, b) => a.start - b.start);
 	for (const [i, a] of sorted.entries()) {
@@ -143,44 +160,66 @@ export function planEdits(
 		}
 	}
 	for (const [index, others] of conflicts) {
-		const list = [...others].sort((a, b) => a - b).join("、");
+		const list = [...others].sort((a, b) => a - b).join(", ");
 		skipped.push({
 			index,
 			code: "conflict",
-			detail: `対象の範囲が index ${list} と重なっています。1件にまとめてください`,
+			detail: `The range overlaps with the edit at index ${list}. Combine them into one edit`,
 		});
 	}
 
 	const existing = pending.flatMap((p) => {
 		const at = p.edit && locateEdit(content, p.edit);
-		return p.edit && at && "start" in at ? [{ ...at, id: p.id, after: p.edit.after }] : [];
+		return p.edit && at && "start" in at ? [{ ...at, proposal: p, edit: p.edit }] : [];
 	});
+	const taken = new Map<number, Map<string, Proposal & { edit: Edit }>>();
 	const planned: Planned[] = [];
 	const repeated = new Map<number, string>();
 	for (const { index, request, start, end } of found) {
 		if (conflicts.has(index)) continue;
-		const { old_text: before, new_text: after } = request;
-		const near = existing.filter((p) => overlaps(p, { start, end }));
-		const same = near.find((p) => p.start === start && p.end === end && p.after === after);
+		const [before, after] = textsOf(content, request);
+		const same = existing.find(
+			(p) => p.start === start && p.end === end && p.edit.after === after,
+		);
 		if (same) {
-			repeated.set(index, same.id);
+			repeated.set(index, same.proposal.id);
+			continue;
+		}
+		const change = { edit: makeEdit(content, start, end, after), assets: [] };
+		const rivals = existing.filter((p) => isConflicting(content, change, p.proposal));
+		if (rivals.length > 0) {
+			const known = taken.get(index) ?? new Map<string, Proposal & { edit: Edit }>();
+			for (const { proposal, edit } of rivals) known.set(proposal.id, { ...proposal, edit });
+			taken.set(index, known);
 			continue;
 		}
 		const resolved = resolveSplit(split, before, after);
 		planned.push({
 			index,
 			line: lineOf(start),
-			edit: { ...makeEdit(content, start, end, after), split: resolved },
+			edit: { ...change.edit, split: resolved },
 			reason: request.reason ?? "",
 			changes: diffRegions(before, after, resolved).map((r) => ({
-				delete: before.slice(r.start, r.end),
-				insert: after.slice(r.from, r.to),
+				old_text: before.slice(r.start, r.end),
+				new_text: after.slice(r.from, r.to),
 			})),
-			overlaps: near.map((p) => p.id),
+		});
+	}
+	for (const [index, proposals] of taken) {
+		skipped.push({
+			index,
+			code: "conflict",
+			detail: CONFLICTS,
+			proposals: [...proposals.values()].map(({ id, author, edit }) => ({
+				id,
+				author,
+				old_text: edit.before,
+				new_text: edit.after,
+			})),
 		});
 	}
 	for (const [index, id] of repeated) {
-		skipped.push({ index, code: "already_proposed", detail: `同じ提案 ${id} が承認待ちです` });
+		skipped.push({ index, code: "already_proposed", detail: `The same change is already pending as proposal ${id}` });
 	}
 	return { planned, skipped: skipped.sort((a, b) => a.index - b.index) };
 }

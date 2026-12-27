@@ -13,7 +13,7 @@ function subscribe(listener: () => void): () => void {
 	};
 }
 
-/** /d/<文書>?v=<版> を読む。版がなければ最新版 */
+/** Parses /d/<document>?v=<version>. Without a version, the latest one is used */
 export function parseRoute(href: string): Route {
 	const url = new URL(href);
 	const id = /^\/d\/([^/]+)\/?$/.exec(url.pathname)?.[1];

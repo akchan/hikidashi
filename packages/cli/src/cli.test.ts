@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { promisify } from "node:util";
 import { collect } from "./collect.ts";
 import { accessToken, normalizeUrl } from "./oauth.ts";
 import { localToken, parseRetention } from "./serve.ts";
+import { describeStatus } from "./status.ts";
+import { watch } from "./watch.ts";
+import type { ServerEvent } from "@hikidashi/core";
 import { readStore, updateStore, withLock, type Config, type Local } from "./store.ts";
 
 let root = "";
@@ -38,6 +43,39 @@ test("フォルダの外、リンク先が外、種類の違うファイルは�
 	const found = await collect(file);
 	assert.deepEqual(found.assets, []);
 	assert.equal(found.warnings.length, 4);
+	await writeFile(file, `<img src="https://example.com/a.png"><img src="data:image/png;base64,AAAA">`);
+	const outside = (await collect(file)).warnings;
+	assert.equal(outside.length, 1);
+	assert.match(outside[0] ?? "", /^https:\/\/example\.com\/a\.png: the browser will not show it/);
+});
+test("読めないファイルは、理由と次の操作を伝える", async () => {
+	await assert.rejects(collect(join(root, "doc/none.md")), /none\.md was not found\. Check the path/);
+	await mkdir(join(root, "doc/folder.md"));
+	await assert.rejects(collect(join(root, "doc/folder.md")), /is a folder/);
+	await writeFile(join(root, "doc/sjis.md"), Buffer.from([0x82, 0xa0]));
+	await assert.rejects(collect(join(root, "doc/sjis.md")), /not in UTF-8/);
+});
+test("手元のサーバーへのログインに失敗したら、送り先を変えない", async () => {
+	const folder = join(root, "login");
+	const run = (url: string) =>
+		promisify(execFile)("node", [join(import.meta.dirname, "main.ts"), "login", url], {
+			env: { ...process.env, HIKIDASHI_CONFIG_DIR: folder },
+		});
+	await mkdir(folder, { recursive: true });
+	await writeFile(join(folder, "config.json"), JSON.stringify({ url: "https://example.com" }));
+	const url = async () => (JSON.parse(await readFile(join(folder, "config.json"), "utf8")) as Config).url;
+	await assert.rejects(run("127.0.0.1:9"), /Cannot connect/);
+	assert.equal(await url(), "https://example.com");
+	await withServer(
+		(_request, response) => {
+			response.setHeader("Content-Type", "application/json");
+			response.end(JSON.stringify({ kind: "client", name: "x", oauth: false }));
+		},
+		async (local) => {
+			await run(local.replace("http://", ""));
+			assert.equal(await url(), local);
+		},
+	);
 });
 test("Markdown の画像を集める", async () => {
 	const file = join(root, "doc/c.md");
@@ -49,6 +87,9 @@ test("Markdown の画像を集める", async () => {
 test("http は手元だけ許す", () => {
 	assert.equal(normalizeUrl("example.com/x"), "https://example.com");
 	assert.equal(normalizeUrl("http://localhost:5173/"), "http://localhost:5173");
+	assert.equal(normalizeUrl("127.0.0.1:4177"), "http://127.0.0.1:4177");
+	assert.equal(normalizeUrl("localhost:4177"), "http://localhost:4177");
+	assert.throws(() => normalizeUrl("http://"), /not a valid URL/);
 	assert.throws(() => normalizeUrl("http://example.com"));
 });
 
@@ -113,4 +154,92 @@ test("自動削除の日数を読み取る", () => {
 	assert.equal(parseRetention("off"), null);
 	assert.equal(parseRetention("180"), 180);
 	for (const wrong of ["0", "-1", "1.5", "", "60日", "OFF"]) assert.equal(parseRetention(wrong), undefined);
+});
+
+test("status は、変更前と変更後を diff と同じ - と + の行で出す", () => {
+	const context = { prefix: "", suffix: "" };
+	const text = describeStatus(
+		{
+			document: { id: "d1", title: "題", latestVersion: 3 },
+			lastPushedVersion: 1,
+			openComments: [],
+			humanEdits: [
+				{ version: 2, edits: [{ before: "古い文\r\n2行目", after: "新しい文", ...context }] },
+				{ version: 3, edits: [{ before: "消す文", after: "", ...context }] },
+			],
+			pendingProposals: [],
+			decidedProposals: [],
+		} as unknown as Parameters<typeof describeStatus>[0],
+		"http://localhost",
+	);
+	assert.match(text, /- version 2\n    -古い文\r\n    -2行目\n    \+新しい文\n- version 3\n    -消す文$/);
+});
+
+test("watch は、書き換えが続いている間は知らせず、止まってから最後の1件だけを知らせる", async () => {
+	const socket = new EventTarget() as EventTarget & { close: () => void };
+	socket.close = () => void socket.dispatchEvent(new Event("close"));
+	const api = {
+		lastEvent: async () => 0,
+		eventsAfter: async () => [],
+		connect: async () => {
+			setTimeout(() => socket.dispatchEvent(new Event("open")));
+			return socket;
+		},
+	} as unknown as Parameters<typeof watch>[0];
+	const seen: string[] = [];
+	const options = { documentId: undefined, all: false, quiet: 150 };
+	const run = (once: boolean, signal?: AbortSignal) =>
+		watch(api, { ...options, once, ...(signal ? { signal } : {}) }, (e) => seen.push(e.text ?? ""), () => undefined);
+	let seq = 0;
+	const send = (type: ServerEvent["type"], text: string, documentId = "a", since?: number): void => {
+		// The clock of the server is not relevant
+		const event = { seq: ++seq, at: 0, type, documentId, title: "", actor: "user", mine: true, text, since };
+		socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+	};
+	const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+	const stop = new AbortController();
+	const all = run(false, stop.signal);
+	await wait(20);
+	for (const text of ["一", "一二", "一二三"]) {
+		send("edited", text, "a", seq > 0 ? 1 : undefined);
+		await wait(50);
+	}
+	send("edited", "別の文書", "b");
+	send("commented", "コメント");
+	assert.deepEqual(seen, ["コメント"]);
+	await wait(300);
+	assert.deepEqual(seen, ["コメント", "一二三", "別の文書"]);
+	// The server did not put these together, so both are in the report
+	seen.length = 0;
+	send("edited", "段落1");
+	send("approved", "提案");
+	send("edited", "段落2");
+	send("edited", "消す文書", "c");
+	send("deleted", "", "c");
+	await wait(300);
+	assert.deepEqual(seen, ["提案", "", "段落1\n段落2"]);
+	seen.length = 0;
+	send("edited", "止めた後");
+	stop.abort();
+	await all;
+	await wait(200);
+	assert.equal(seen.length, 0);
+
+	seen.length = 0;
+	seq = 0;
+	const once = run(true);
+	await wait(20);
+	send("edited", "書いた文");
+	await once;
+	assert.deepEqual(seen, ["書いた文"]);
+
+	seen.length = 0;
+	seq = 0;
+	const next = run(true);
+	await wait(20);
+	send("edited", "書いた文");
+	send("commented", "コメント");
+	await next;
+	assert.deepEqual(seen, ["書いた文", "コメント"]);
 });

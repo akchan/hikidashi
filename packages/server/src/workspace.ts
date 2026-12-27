@@ -4,7 +4,10 @@ import { Documents } from "./documents.ts";
 
 type Args<K extends keyof Documents> = Parameters<Documents[K]>;
 
-/** 文書の処理を Durable Object で動かす。アラーム、WebSocket、外から呼ぶ操作をつなぐだけ */
+/**
+ * Runs the document operations in a Durable Object. Only connects the alarm, the WebSockets, and
+ * the externally callable methods
+ */
 export class Workspace extends DurableObject {
 	readonly #documents: Documents;
 
@@ -21,7 +24,7 @@ export class Workspace extends DurableObject {
 						try {
 							socket.send(message);
 						} catch {
-							// 切れた接続は無視する。画面は再接続時に読み直す
+							// Ignore closed connections. The UI reloads its data when it reconnects
 						}
 					}
 				},
@@ -42,7 +45,7 @@ export class Workspace extends DurableObject {
 	}
 
 	override webSocketMessage(): void {
-		// 画面からは何も受け取らない
+		// The UI never sends anything
 	}
 
 	list(...args: Args<"list">) {
@@ -89,6 +92,12 @@ export class Workspace extends DurableObject {
 	}
 	decide(...args: Args<"decide">) {
 		return this.#documents.decide(...args);
+	}
+	decideAll(...args: Args<"decideAll">) {
+		return this.#documents.decideAll(...args);
+	}
+	reopen(...args: Args<"reopen">) {
+		return this.#documents.reopen(...args);
 	}
 	saveEdits(...args: Args<"saveEdits">) {
 		return this.#documents.saveEdits(...args);

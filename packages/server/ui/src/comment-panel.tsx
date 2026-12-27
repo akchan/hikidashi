@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { t } from "./i18n.ts";
 import { NewComment, NoteBody, summaryOf, type Note, type NoteContext } from "./notes.tsx";
 import { Author, Time } from "./parts.tsx";
 import { ResizeHandle, useWidth } from "./resize.tsx";
+import { Reconnecting } from "./tools.tsx";
 
-/** 未処理のものと、本文での対象。対象が見つからないものには lost を付ける */
+/** An open item and its target in the content. lost is set if the target cannot be found */
 export type Listed = { note: Note; quote: string | undefined; lost: boolean };
 type Tab = "open" | "closed";
 
 type Step = ((by: 1 | -1) => void) | undefined;
 
-/** 一覧を開閉するボタンと、本文の中で前後のコメントへ移るボタン */
+/** Buttons that toggle the list and move to the previous or next item */
 export const CommentButton = ({
 	count,
 	open,
@@ -19,7 +21,7 @@ export const CommentButton = ({
 	count: number;
 	open: boolean;
 	onClick: () => void;
-	/** 本文に場所のあるコメントがなければ undefined */
+	/** undefined if there is nothing to move to */
 	onStep: Step;
 }) => {
 	const arrow = (by: 1 | -1, label: string, path: string) => (
@@ -40,6 +42,8 @@ export const CommentButton = ({
 			<button
 				type="button"
 				aria-expanded={open}
+				title={open ? t("一覧を閉じる", "Close the list") : undefined}
+				aria-label={open ? t("一覧を閉じる", "Close the list") : undefined}
 				className={`btn join-item btn-sm gap-1.5 px-2.5 font-normal tabular-nums ${
 					open ? "btn-primary" : "border-base-300 bg-base-100"
 				}`}
@@ -48,16 +52,20 @@ export const CommentButton = ({
 				<svg viewBox="0 0 16 16" className="size-4 fill-none stroke-current" aria-hidden="true">
 					<path d="M2.5 3.5h11v7.5h-6l-3 2.5v-2.5h-2z" strokeWidth="1.3" strokeLinejoin="round" />
 				</svg>
-				コメント{count > 0 && ` ${count}`}
+				{!open && `${t("未処理", "Pending")} ${count}`}
 			</button>
-			{onStep && arrow(-1, "前のコメントへ", "M2 6.5 5 3.5 8 6.5")}
-			{onStep && arrow(1, "次のコメントへ", "M2 3.5 5 6.5 8 3.5")}
+			{onStep && arrow(-1, t("前の項目へ", "Previous item"), "M2 6.5 5 3.5 8 6.5")}
+			{onStep && arrow(1, t("次の項目へ", "Next item"), "M2 3.5 5 6.5 8 3.5")}
 		</div>
 	);
 };
 
-/** 文書のコメントと提案を、本文に現れる順に並べた右の欄 */
+/**
+ * Right panel that lists the document's comments and proposals in the order they appear in the
+ * content
+ */
 export function CommentPanel({
+	isOffline,
 	open,
 	closed,
 	active,
@@ -66,6 +74,7 @@ export function CommentPanel({
 	onClose,
 	context,
 }: {
+	isOffline: boolean;
 	open: Listed[];
 	closed: Note[];
 	active: string | undefined;
@@ -78,7 +87,7 @@ export function CommentPanel({
 	const [tab, setTab] = useState<Tab>("open");
 	const selected = useRef<HTMLLIElement>(null);
 	const isListed = open.some((o) => o.note.id === active);
-	// 本文で選んだものを、一覧でも見えるようにする
+	// Make the item selected in the content visible in the list as well
 	const [previous, setPrevious] = useState(active);
 	if (previous !== active) {
 		setPrevious(active);
@@ -87,18 +96,24 @@ export function CommentPanel({
 	useEffect(() => {
 		if (isListed) selected.current?.scrollIntoView({ block: "nearest" });
 	}, [active, isListed]);
+	// Without a reason, the item would show nothing but the buttons once it is selected
+	const listContext: NoteContext = {
+		...context,
+		isInText: (proposal) => proposal.reason !== "" && context.isInText(proposal),
+	};
 	const tabs: Array<[Tab, string]> = [
-		["open", `未処理 ${open.length}`],
-		["closed", `済み ${closed.length}`],
+		["open", `${t("未処理", "Pending")} ${open.length}`],
+		["closed", `${t("済み", "Done")} ${closed.length}`],
 	];
 	return (
 		<aside
-			aria-label="コメントの一覧"
-			className="relative flex shrink-0 flex-col border-l border-base-300 bg-base-100"
+			aria-label={t("コメントと提案の一覧", "Comments and proposals")}
+			// On a narrow screen there is no room next to the content, so cover it
+			className="relative flex shrink-0 flex-col border-l border-base-300 bg-base-100 narrow:absolute narrow:inset-0 narrow:z-30 narrow:w-full!"
 			style={{ width: pane.width }}
 		>
-			<ResizeHandle label="右の欄の幅" pane={pane} side="left" />
-			<header className="flex shrink-0 items-end justify-between border-b border-base-300 pt-[17px] pr-5 pl-4">
+			<ResizeHandle label={t("右の欄の幅", "Width of the right panel")} pane={pane} side="left" />
+			<header className="flex shrink-0 flex-wrap items-end justify-between gap-x-2 border-b border-base-300 pt-[17px] pr-5 pl-4">
 				<div role="tablist" className="flex gap-4">
 					{tabs.map(([value, label]) => (
 						<button
@@ -117,7 +132,12 @@ export function CommentPanel({
 						</button>
 					))}
 				</div>
-				<div className="pb-2">
+				<div className="ml-auto flex gap-2 pb-2">
+					{isOffline && (
+						<div className="hidden narrow:block">
+							<Reconnecting />
+						</div>
+					)}
 					<CommentButton count={0} open onClick={onClose} onStep={onStep} />
 				</div>
 			</header>
@@ -126,7 +146,10 @@ export function CommentPanel({
 					<>
 						{open.length === 0 && (
 							<Empty>
-								未処理のコメントはありません。本文の文章を選ぶと、その箇所にコメントを付けられます。
+								{t(
+									"未処理のコメントと提案はありません。本文の文章を選ぶと、その箇所にコメントを付けられます。",
+									"There are no pending comments or proposals. To comment on a passage, select it in the document.",
+								)}
 							</Empty>
 						)}
 						<ul className="divide-y divide-base-300">
@@ -141,10 +164,14 @@ export function CommentPanel({
 										{isActive ? (
 											<div className="px-4 py-3">
 												<Quote {...item} />
-												<NoteBody note={item.note} context={context} />
+												<NoteBody note={item.note} context={listContext} />
 											</div>
 										) : (
-											<Summary {...item} onOpen={() => onSelect(item.note.id)} />
+											<Summary
+												{...item}
+												isHtml={context.isHtml}
+												onOpen={() => onSelect(item.note.id)}
+											/>
 										)}
 									</li>
 								);
@@ -152,7 +179,12 @@ export function CommentPanel({
 						</ul>
 					</>
 				) : closed.length === 0 ? (
-					<Empty>解決したコメントと、承認か拒否をした提案がここに残ります。</Empty>
+					<Empty>
+						{t(
+							"済みにしたコメントと、承認か拒否をした提案がここに残ります。",
+							"Comments marked as done and proposals you approved or rejected are kept here.",
+						)}
+					</Empty>
 				) : (
 					<ul className="divide-y divide-base-300">
 						{closed.map((note) => (
@@ -179,20 +211,24 @@ const Empty = ({ children }: { children: ReactNode }) => (
 const Quote = ({ quote, lost }: Listed) => (
 	<p className="mb-2 text-xs leading-relaxed text-base-content/60">
 		{quote === undefined ? (
-			"文書全体"
+			t("文書全体", "Whole document")
 		) : (
-			<span className="line-clamp-2 wrap-anywhere">「{quote}」</span>
+			<span className="line-clamp-2 wrap-anywhere">{t(`「${quote}」`, `“${quote}”`)}</span>
 		)}
-		{lost && <span className="block">この版の本文には見つかりません</span>}
+		{lost && (
+			<span className="block">
+				{t("この版の本文には見つかりません", "Not found in this version of the document")}
+			</span>
+		)}
 	</p>
 );
 
-function Summary({ onOpen, ...item }: Listed & { onOpen: () => void }) {
+function Summary({ onOpen, isHtml, ...item }: Listed & { isHtml: boolean; onOpen: () => void }) {
 	const { note } = item;
 	if (note.kind !== "comment" && note.kind !== "proposal") return null;
 	const source = note.kind === "comment" ? note.comment : note.proposal;
 	const replies = note.kind === "comment" ? note.comment.replies.length : 0;
-	const text = note.kind === "comment" ? note.comment.body : summaryOf(note.proposal);
+	const text = note.kind === "comment" ? note.comment.body : summaryOf(note.proposal, isHtml);
 	return (
 		<button
 			type="button"
@@ -207,11 +243,15 @@ function Summary({ onOpen, ...item }: Listed & { onOpen: () => void }) {
 				</span>
 			</span>
 			<span className="mt-1.5 line-clamp-3 text-[0.8125rem] leading-relaxed wrap-anywhere">
-				{note.kind === "proposal" && <span className="font-semibold">提案 </span>}
+				{note.kind === "proposal" && (
+					<span className="font-semibold">{t("提案", "Proposal")} </span>
+				)}
 				{text}
 			</span>
 			{replies > 0 && (
-				<span className="mt-1 block text-xs text-base-content/60">返信 {replies}</span>
+				<span className="mt-1 block text-xs text-base-content/60">
+					{t(`返信 ${replies}`, `${replies} ${replies === 1 ? "reply" : "replies"}`)}
+				</span>
 			)}
 		</button>
 	);

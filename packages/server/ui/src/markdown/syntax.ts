@@ -7,7 +7,10 @@ import type { SyntaxNode, Tree } from "@lezer/common";
 import { GFM, type MarkdownConfig } from "@lezer/markdown";
 
 const DOLLAR = 36;
-/** $…$ と $$…$$。金額の「$5 と $6」を数式にしないため、内側の空白と直後の数字を見る */
+/**
+ * $…$ and $$…$$. Checks for whitespace just inside the markers and a digit right after them, so
+ * that amounts such as "$5 and $6" are not read as formulas
+ */
 const math: MarkdownConfig = {
 	defineNodes: ["InlineMath", { name: "BlockMath", block: true }],
 	parseInline: [
@@ -52,10 +55,10 @@ export const language = markdown({
 	base: commonmarkLanguage,
 	extensions: [GFM, math],
 	completeHTMLTags: false,
-	// 言語ごとの処理は、その言語のコードが出てきたときに読み込む
+	// Load support for a language only when code in that language appears
 	codeLanguages: languages,
 });
-/** コードの色。背景の明るさは color-scheme に従う */
+/** Code colors. Light or dark follows color-scheme */
 export const codeColors = syntaxHighlighting(
 	HighlightStyle.define([
 		{ tag: [t.keyword, t.modifier, t.operatorKeyword], color: "light-dark(#a3268f, #e29ad6)" },
@@ -78,12 +81,18 @@ export const codeColors = syntaxHighlighting(
 export const parse = (text: string): Tree => language.language.parser.parse(text);
 
 export type Range = { from: number; to: number };
-export type Cell = Range & { header: boolean };
+export type Cell = Range & {
+	header: boolean;
+	/** The range between the delimiters on both sides, which includes the spaces around the text */
+	bars: Range;
+};
 export type Table = Range & {
 	rows: Cell[][];
 	align: Array<"left" | "center" | "right" | undefined>;
 };
-/** 記号の範囲から分かる見た目。記号は、カーソルが owner に触れている間だけ見せる */
+/**
+ * Appearance derived from the marker ranges. Markers are shown only while the caret touches owner
+ */
 export type Span =
 	| ({ kind: "style"; class: string; url?: string } & Range)
 	| ({ kind: "hide"; owner: Range } & Range)
@@ -97,9 +106,11 @@ export type Line = { from: number; class: string; depth: number };
 export type Syntax = {
 	spans: Span[];
 	lines: Line[];
-	/** 空白と記号を除いた、見える文章。コメントの引用を探すのに使う */
+	/**
+	 * The visible text without whitespace or markers. Used to find the quotes that comments refer to
+	 */
 	plain: string;
-	/** plain の各文字の、元の文での位置 */
+	/** Position in the source of each character in plain */
 	positions: Uint32Array;
 };
 
@@ -219,7 +230,7 @@ export function analyze(doc: Text, tree: Tree): Syntax {
 					if (indent > 0 && line.from + indent === range.from) hide(line.from, range.from, owner);
 					const end = withSpace(range.to);
 					if (node.parent?.parent?.name === "BulletList") {
-						// チェックボックスがあれば、点は要らない
+						// No bullet is needed if there is a checkbox
 						if (node.nextSibling?.name === "Task") hide(range.from, end, owner);
 						else spans.push({ kind: "bullet", from: range.from, to: end, owner });
 					} else spans.push({ kind: "style", class: "md-number", ...range });
@@ -244,7 +255,7 @@ export function analyze(doc: Text, tree: Tree): Syntax {
 				case "CodeBlock":
 					addLines(range, "md-code");
 					break;
-				// コードの中は、その言語の構文なので読まない
+				// Do not read inside code, because it follows the syntax of its own language
 				case "CodeText":
 					return false;
 				case "HTMLBlock":
@@ -260,7 +271,7 @@ export function analyze(doc: Text, tree: Tree): Syntax {
 					skip(range.from, range.to);
 					break;
 				case "LinkReference":
-					// 脚注の本文は残し、リンクの定義は薄くする
+					// Keep footnote text as it is, and dim link definitions
 					if (!text(range).startsWith("[^")) {
 						spans.push({ kind: "style", class: "md-tag", ...range });
 						skip(range.from, range.to);
@@ -354,7 +365,9 @@ function readTable(doc: Text, node: SyntaxNode): Table {
 				});
 			continue;
 		}
-		// 空のセルは構文木に現れないので、区切りの位置から求める
+		// A table inside a quote also contains the quote marks
+		if (row.name !== "TableHeader" && row.name !== "TableRow") continue;
+		// Empty cells do not appear in the syntax tree, so work them out from the delimiter positions
 		const bars = row.getChildren("TableDelimiter").map((d) => d.from);
 		const cells: Cell[] = [];
 		let from = row.from;
@@ -367,6 +380,7 @@ function readTable(doc: Text, node: SyntaxNode): Table {
 				cells.push({
 					from: start,
 					to: start + raw.trim().length,
+					bars: { from, to: end },
 					header: row.name === "TableHeader",
 				});
 			}

@@ -4,19 +4,30 @@ import type { LoadedVersion, Files } from "./api.ts";
 import { frameAgent } from "./frame-agent.ts";
 import { COLORS } from "./people.ts";
 
-const AGENT = `<script>(${frameAgent.toString()})(${locateQuote.toString()}, ${JSON.stringify(COLORS)})</script>`;
+/**
+ * Shows that an edit or a request to save comes from the frame agent and not from the document's
+ * scripts. Edits are saved without being asked, so the scripts must not be able to send them
+ */
+export const SAVE_KEY = crypto.randomUUID();
+const AGENT = `<script>(${frameAgent.toString()})(${locateQuote.toString()}, ${JSON.stringify(COLORS)}, "${SAVE_KEY}")</script>`;
 
 export type RenderedVersion = Omit<Rendered, "html"> & {
 	html: string;
-	/** 本文に重ねられない提案の、対象の文章 */
-	quotes: Map<string, string>;
+	/** Where the proposals that cannot be shown over the content are */
+	places: Map<string, Place>;
 };
 
-/** 本文に対象が見つからず、承認できない提案か */
+/** The target text, and a selector for the innermost element that contains it */
+export type Place = { quote: string; element: string | undefined };
+
+/**
+ * Whether the proposal's target cannot be found in the content, so that it can no longer be
+ * approved
+ */
 export const isStale = (content: string, proposal: Proposal): boolean =>
 	proposal.edit !== null && "matches" in locateEdit(content, proposal.edit);
 
-/** 隔離した枠に渡す HTML を作る。提案を本文に重ねる */
+/** Builds the HTML passed to the sandboxed frame, with proposals shown over the content */
 export function renderVersion(
 	version: LoadedVersion,
 	proposals: Proposal[],
@@ -27,7 +38,8 @@ export function renderVersion(
 	const added = new Map<string, Asset>();
 	const marks: Mark[] = [];
 	for (const proposal of usable) {
-		// 差し替える画像は承認するまで元のまま見せ、新しく加わる画像だけを出す
+		// Keep showing the original of an image to be replaced until the proposal is approved, and show
+		// only newly added images
 		for (const asset of proposal.assets) {
 			if (!version.files.has(asset.ref)) added.set(asset.ref, asset);
 		}
@@ -40,7 +52,10 @@ export function renderVersion(
 			end: at.start + r.end,
 			text: after.slice(r.from, r.to),
 		}));
-		marks.push({ id: proposal.id, ...at, after, parts });
+		const mark = { id: proposal.id, ...at, after, parts };
+		// Of the insertions at the same position, the newest one comes first when approved as well
+		if (at.start === at.end) marks.unshift(mark);
+		else marks.push(mark);
 	}
 	const file = (ref: string) => {
 		const asset = added.get(ref);
@@ -52,10 +67,22 @@ export function renderVersion(
 		head: AGENT,
 		marks,
 	});
-	const quotes = new Map(
-		usable.flatMap((p) => (p.edit ? [[p.id, visibleLines(p.edit.before).join(" ")] as const] : [])),
-	);
-	return { ...rendered, quotes };
+	const places = new Map<string, Place>();
+	const elements = [
+		...rendered.blocks.map(({ start, end }, i) => ({ start, end, selector: `[data-hk="${i}"]` })),
+		...rendered.boxes.map((box, i) => ({ ...box, selector: `[data-hk-box="${i}"]` })),
+	];
+	for (const { id, start, end } of marks) {
+		if (rendered.marked.has(id)) continue;
+		const quote = visibleLines(content.slice(start, end)).join(" ");
+		// Between two sections, for example, no element contains the target. Use the one before it
+		const [holder] = elements
+			.filter((e) => e.start <= start && end <= e.end)
+			.sort((a, b) => a.end - a.start - (b.end - b.start));
+		const [previous] = elements.filter((e) => e.end <= start).sort((a, b) => b.end - a.end);
+		places.set(id, { quote, element: (holder ?? previous)?.selector });
+	}
+	return { ...rendered, places };
 }
 
 export type Patch = { hk: number; html: string };
@@ -63,8 +90,10 @@ const HOLDER = "[data-hk]";
 const hkOf = (element: Element): number => Number(element.getAttribute("data-hk"));
 
 /**
- * 枠を読み直さずに、違いのある要素の中身だけを入れ替えるための一覧。
- * 要素の番号は元の本文で決まるので、提案が増減しても変わらない。番号のある要素の外が違えば undefined。
+ * Lists what is needed to replace only the contents of the elements that differ, without reloading
+ * the frame. Element numbers are based on the original content, so they stay the same when
+ * proposals are added or removed. Returns undefined if anything outside the numbered elements
+ * differs.
  */
 export function patchesOf(before: string, after: string, always: Set<number>): Patch[] | undefined {
 	const parser = new DOMParser();
@@ -75,7 +104,7 @@ export function patchesOf(before: string, after: string, always: Set<number>): P
 			const up = e.parentElement?.closest(HOLDER);
 			return !up || up === root || !root.contains(up);
 		});
-	/** 番号のある子孫の中身を除いた HTML */
+	/** HTML without the contents of numbered descendants */
 	const outline = (root: Element): string => {
 		const copy = root.cloneNode(true) as Element;
 		for (const child of nearest(copy)) child.replaceChildren();
@@ -84,7 +113,7 @@ export function patchesOf(before: string, after: string, always: Set<number>): P
 	const patches: Patch[] = [];
 	const visit = (x: Element, y: Element, isRoot: boolean): boolean => {
 		if (!isRoot && !always.has(hkOf(y)) && x.innerHTML === y.innerHTML) {
-			// 中に入れ替えの必要なものがなければ、ここで終わる
+			// Stop here if nothing inside needs to be replaced
 			if (![...always].some((hk) => y.querySelector(`[data-hk="${hk}"]`))) return true;
 		}
 		if ((!isRoot && always.has(hkOf(y))) || outline(x) !== outline(y)) {

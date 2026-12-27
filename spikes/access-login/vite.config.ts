@@ -18,8 +18,9 @@ export default defineConfig({
 				rules: { "import/no-namespace": "off" },
 			},
 			{
-				// 使い捨ての検証用CLI。端末に出力し、外部のJSONを型アサーションで受ける。
-				// 本番のCLIでは境界で検証し、この緩和は持ち込まない。
+				// Throwaway CLI for experiments. It prints to the terminal and uses type assertions on
+				// external JSON.
+				// The production CLI validates at the boundary, so do not carry these relaxed rules over.
 				files: ["scripts/**"],
 				rules: {
 					"no-console": "off",

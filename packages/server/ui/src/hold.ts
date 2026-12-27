@@ -1,17 +1,23 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
-/** 目の前に出たものを見て、押すかどうかを決めるのに要る時間 */
+/**
+ * Time a person needs to look at something that has just appeared and decide whether to press it
+ */
 const DELAY = 500;
-/** これより動いたら、別の場所に出たものとして扱う */
+/** Anything that moves farther than this is treated as having appeared in a new place */
 const MOVED = 8;
 
 /**
- * 資料のスクリプトは、カードを出す場所と時機を選べる。別のところを押そうとした瞬間に
- * ボタンを差し込まれても反応しないように、同じ場所に少しの間とどまったものだけを使えるようにする。
+ * A document's scripts can choose where and when a card appears. They could insert a button just as
+ * the user is about to press something else, so a button becomes usable only after staying in the
+ * same place for a moment.
  */
 export function useSteady(target: RefObject<HTMLElement | null>): {
 	steady: boolean;
-	/** 今の位置で調べ直す。描画を待たないので、押されたときの判定に使う */
+	/**
+	 * Checks again using the current position. It does not wait for a render, so use it to decide
+	 * whether to accept a press
+	 */
 	isSteady: () => boolean;
 } {
 	const [steady, setSteady] = useState(false);
@@ -35,22 +41,4 @@ export function useSteady(target: RefObject<HTMLElement | null>): {
 		return () => cancelAnimationFrame(timer);
 	}, [isSteady]);
 	return { steady, isSteady };
-}
-
-/** 呼んでから少しの間だけ held になる */
-export function useHold(): { held: boolean; isHeld: () => boolean; hold: () => void } {
-	const [held, setHeld] = useState(false);
-	const until = useRef(0);
-	const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-	useEffect(() => () => clearTimeout(timer.current), []);
-	return {
-		held,
-		isHeld: () => performance.now() < until.current,
-		hold: () => {
-			until.current = performance.now() + DELAY;
-			setHeld(true);
-			clearTimeout(timer.current);
-			timer.current = setTimeout(() => setHeld(false), DELAY);
-		},
-	};
 }

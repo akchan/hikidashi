@@ -1,19 +1,30 @@
-// MCP のツール。手元の hikidashi mcp と、Worker の /mcp で共用する。
-// 承認と拒否のツールは作らない（DESIGN.md 8章）。
+// MCP tools shared by the local hikidashi mcp command and the Worker's /mcp endpoint.
+// Do not add tools for approving or rejecting; only the user in a browser can decide proposals.
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { briefStatus } from "./brief.ts";
 import { visibleLines } from "./html.ts";
-import { locateEdit, locateQuote, occurrences } from "./locate.ts";
-import { markdownToHtml } from "./markdown.ts";
+import {
+	isSplit,
+	locateEdit,
+	locateQuote,
+	occurrences,
+	textAfter,
+	textBefore,
+	type Located,
+} from "./locate.ts";
+import { markdownText } from "./markdown.ts";
 import { LINES, lineAt, planEdits, type Skipped } from "./plan.ts";
+import { BROWSER, UNTITLED } from "./schema.ts";
 import type {
+	Anchor,
 	Asset,
 	Comment,
 	DocumentDetail,
 	DocumentFormat,
 	DocumentStatus,
 	DocumentSummary,
+	Lost,
 	NewComment,
 	NewProposal,
 	Proposal,
@@ -32,41 +43,85 @@ export type Backend = {
 	propose(id: string, input: NewProposal): Promise<Proposal>;
 };
 export type Pushed = PushResult & { url: string; warnings: string[] };
-/** 手元のファイルを扱うツール。hikidashi mcp だけが持つ */
+export type PushOptions = {
+	/** The version that the caller has merged */
+	base: number | undefined;
+	/** Whether the push may undo what the user wrote */
+	discardUserEdits: boolean;
+};
+/** Tools that work with local files. Only hikidashi mcp provides them */
 export type FileTools = {
-	push(path: string, base: number | undefined): Promise<Pushed>;
-	/** 画像を送り、本文から参照する名前を決める */
+	push(path: string, options: PushOptions): Promise<Pushed>;
+	/** Uploads an image and decides the name used to reference it from the content */
 	image(path: string): Promise<Asset>;
 };
-/** ファイルを読めない Worker 側で、本文を直接受け取るツール */
+/** Tools that take the content directly, for the Worker, which cannot read files */
 export type ContentTools = {
-	push(input: {
-		name: string;
-		format: "html" | "markdown";
-		content: string;
-		base: number | undefined;
-	}): Promise<Pushed>;
+	push(
+		input: { name: string; format: "html" | "markdown"; content: string },
+		options: PushOptions,
+	): Promise<Pushed>;
 };
 
-const INSTRUCTIONS = `hikidashi は、AI が作った HTML や Markdown を人がブラウザでレビューするための道具です。
-- push したら、返ってきた URL を必ずユーザーに伝えてください。
-- レビューの結果は get_status で読みます。openComments は未解決のコメント、humanEdits は人が直接書き換えた箇所です。人の書き換えは残してください。
-- 承認された提案（decidedProposals）と人の書き換えは、サーバーの本文だけに入っています。手元の原稿を直して push する前に、read_document で最新の本文を読み、違いを手で取り込んでください。
-- 資料を作り直したときは push します。原稿の文章を直すときは propose_edits で提案し、承認を待ちます。承認と拒否は人がブラウザで行います。
-- コメントに対応したら、reply_comment で何をしたかを短く返してください。`;
+const INSTRUCTIONS = `Hikidashi lets a person review HTML and Markdown written by an AI in the browser.
+- After you push a document, always give the user the URL that comes back.
+- Read the results of the review with get_status. open_comments are the comments that still need a response, and human_edits are the places the user rewrote. Keep what the user wrote.
+- Approved proposals (decided_proposals) and the user's edits exist only in the content on the server. Before you change your local copy and push it, read the latest content with read_document and merge the differences yourself. A push that would undo the user's edits is refused.
+- Push when you have regenerated the document. To revise text in the existing document, use propose_edits and wait for approval. The user approves or rejects proposals in the browser, and can take back a decision later.
+- After you deal with a comment, say briefly what you did with reply_comment.`;
+
+const imagesOf = (assets: Asset[]): string[] =>
+	assets.filter((a) => a.type.startsWith("image/")).map((a) => a.ref);
 
 const DEFAULT_LIMIT_CHARS = 50_000;
-const documentArg = z.string().describe("文書の ID か URL");
+const documentArg = z.string().describe("ID or URL of the document");
 
 export function documentId(value: string): string {
 	return /\/d\/([^/?#]+)/.exec(value)?.[1] ?? value.trim();
 }
 
+/** Tool arguments are in snake_case, so return the keys of the API in the same form */
+const toSnake = (value: unknown): unknown => {
+	if (Array.isArray(value)) return value.map(toSnake);
+	if (typeof value !== "object" || value === null) return value;
+	return Object.fromEntries(
+		Object.entries(value).map(([key, inner]) => [
+			key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`),
+			toSnake(inner),
+		]),
+	);
+};
 const json = (value: unknown, indent = 1): CallToolResult => ({
-	content: [{ type: "text", text: JSON.stringify(value, null, indent) }],
+	content: [{ type: "text", text: JSON.stringify(toSnake(value), null, indent) }],
 });
 
-/** 失敗は、AI が読んで直せるように本文で返す */
+/**
+ * Explains to an AI why a push was refused, with the places it has to put back. where says where the
+ * current content is, and again how to send the merged one
+ */
+export function userEditsMessage(
+	currentVersion: number,
+	{ edits, images }: Lost,
+	where: string,
+	again: string,
+): string {
+	const places = edits.map(({ oldText, newText, ...rest }) => ({
+		...rest,
+		old_text: oldText,
+		new_text: newText,
+	}));
+	const lost = {
+		...(places.length > 0 ? { human_edits: places } : {}),
+		...(images.length > 0 ? { images } : {}),
+	};
+	return [
+		`Not pushed, because it would undo what the user changed in the browser. The places are listed below, with their lines in version ${currentVersion}. The user replaced old_text with new_text${images.length > 0 ? ", and images lists the images that the user added or replaced" : ""}.`,
+		`Keep what the user wrote: copy these places from ${where}, and then ${again}. To suggest a different wording, use propose_edits after the push. If the user asked you to change some of these places, put back the others first, and then set discard_user_edits to true.`,
+		JSON.stringify(lost, null, 1),
+	].join("\n");
+}
+
+/** Returns failures as text so that the AI can read them and correct its call */
 async function attempt(run: () => Promise<unknown>, indent?: number): Promise<CallToolResult> {
 	try {
 		return json(await run(), indent);
@@ -76,23 +131,99 @@ async function attempt(run: () => Promise<unknown>, indent?: number): Promise<Ca
 	}
 }
 
-/** 引用が、画面に表示される文章の中に何か所あるかを数える */
+/** Result of proposing an image. The text of the edit is only what the caller passed in */
+const proposed = ({ id, baseVersion, assets }: Proposal) => ({
+	id,
+	version: baseVersion,
+	images: imagesOf(assets),
+});
+
+/** A new comment, in the same form as open_comments in get_status */
+const commented = ({ id, version, anchor }: Comment) => ({
+	id,
+	version,
+	...(anchor?.quote ? { quote: anchor.quote } : {}),
+	...(anchor?.prefix ? { before: anchor.prefix } : {}),
+	...(anchor?.suffix ? { after: anchor.suffix } : {}),
+});
+
+const strip = (text: string): string => text.replace(/\s+/g, "");
+/** The text shown in the UI, without whitespace */
+const shownText = (format: DocumentFormat, source: string): string =>
+	format === "html" ? strip(visibleLines(source).join("")) : markdownText(source);
+/** Counts how many times a quote appears in the text shown in the UI */
 function quoteCounter(format: DocumentFormat, source: string): (quote: string) => number {
-	const text = visibleLines(format === "html" ? source : markdownToHtml(source))
-		.join("")
-		.replace(/\s+/g, "");
-	return (quote) => occurrences(text, quote.replace(/\s+/g, "")).length;
+	const text = shownText(format, source);
+	return (quote) => occurrences(text, strip(quote)).length;
 }
-/** 引用が、画面に表示される文章の中にあるか。画面と同じ locateQuote で探す */
-export function hasQuote(format: DocumentFormat, source: string, quote: string): boolean {
-	const isIn = (text: string): boolean =>
-		locateQuote(text.replace(/\s+/g, ""), { quote, prefix: "", suffix: "" }) !== undefined;
-	if (format === "html") return isIn(visibleLines(source).join(""));
-	// 「$5と$6」や「&amp;」は、画面では元の文のまま出る。その場合は、装飾の記号だけを除いた元の文から探す
-	return (
-		isIn(visibleLines(markdownToHtml(source)).join("")) || isIn(source.replace(/[*_`~]/g, ""))
+
+const ANCHOR_CONTEXT = 32;
+const SHOWN_CONTEXT = 20;
+const MAX_SHOWN = 10;
+/**
+ * Finds the one place in the displayed text that a quote refers to. before and after narrow it down
+ * when the quote appears several times. Uses the same locateQuote as the UI, so a quote accepted
+ * here can also be found there
+ */
+export function anchorOf(
+	format: DocumentFormat,
+	source: string,
+	{ quote, before = "", after = "" }: { quote: string; before?: string; after?: string },
+): Anchor {
+	const text = shownText(format, source);
+	const plain = { quote, prefix: "", suffix: "" };
+	const needle = strip(quote);
+	const all = occurrences(text, needle);
+	if (all.length === 0) {
+		if (locateQuote(text, plain)) return plain;
+		throw new Error(
+			"The comment was not added, because quote was not found in the document. Read the current content with read_document, and copy the text without tags or markup, such as the # of a heading, the - of a list, or the description of an image. Text that a script displays cannot be quoted. In that case, omit quote and describe the place in body",
+		);
+	}
+	const places = all.filter(
+		(at) =>
+			text.slice(0, at).endsWith(strip(before)) &&
+			text.startsWith(strip(after), at + needle.length),
 	);
+	const [at, ...others] = places;
+	if (at === undefined || others.length > 0) {
+		const shown = (at === undefined ? all : places).slice(0, MAX_SHOWN).map((place) => ({
+			before: textBefore(text, place, SHOWN_CONTEXT),
+			after: textAfter(text, place + needle.length, SHOWN_CONTEXT),
+		}));
+		const problem =
+			at === undefined
+				? "No place matches before and after. The text around each match of quote is listed below"
+				: `quote appears ${places.length} times in the document. Use a longer quote, or pass the before and after of the right place from the list below`;
+		throw new Error(`The comment was not added. ${problem}\n${JSON.stringify(shown, null, 1)}`);
+	}
+	if (all.length === 1) return plain;
+	return {
+		quote,
+		prefix: textBefore(text, at, ANCHOR_CONTEXT),
+		suffix: textAfter(text, at + needle.length, ANCHOR_CONTEXT),
+	};
 }
+
+/** Keeps a page boundary from splitting a character such as an emoji in half */
+export function pageOf(content: string, offset: number, limit: number): Located {
+	const start = isSplit(content, offset) ? offset - 1 : offset;
+	const end = Math.min(content.length, offset + limit);
+	if (!isSplit(content, end)) return { start, end: Math.max(start, end) };
+	return { start, end: end - 1 > start ? end - 1 : end + 1 };
+}
+
+/**
+ * Rejects unknown arguments. If they were ignored, an AI that misspells a name would not notice
+ * that its argument had no effect
+ */
+const args = <T extends z.ZodRawShape>(shape: T) =>
+	z.strictObject(shape, {
+		error: (issue) =>
+			issue.code === "unrecognized_keys"
+				? `Unknown argument: ${issue.keys.join(", ")}. Available arguments: ${Object.keys(shape).join(", ") || "none"}`
+				: undefined,
+	});
 
 export function imageMarkup(format: "html" | "markdown", ref: string, alt: string): string {
 	if (format === "markdown") {
@@ -113,39 +244,50 @@ export function createMcpServer(
 		{ instructions: INSTRUCTIONS },
 	);
 	const readOnly = { readOnlyHint: true };
-	// 省略すると破壊的とみなされる。どの操作も追加だけで、過去の版は残る
+	// Tools are assumed to be destructive if this is omitted. Every operation only adds data, and
+	// past versions remain
 	const additive = { destructiveHint: false };
 
 	server.registerTool(
 		"list_documents",
 		{
-			description: "文書の一覧と、未処理の提案・コメントの件数を返す",
+			description: "Lists the documents with their numbers of pending proposals and open comments",
+			inputSchema: args({}),
 			annotations: readOnly,
 		},
-		() => attempt(() => backend.list()),
+		() =>
+			attempt(async () =>
+				(await backend.list()).map((d) => ({
+					...d,
+					title: d.title || UNTITLED,
+					sourceHost: d.sourceHost || BROWSER,
+				})),
+			),
 	);
 	server.registerTool(
 		"read_document",
 		{
 			description:
-				"文書の本文（元の HTML か Markdown）を返す。長い文書は一部だけを返すので、nextOffsetChars を offset_chars に渡して続きを読む",
-			inputSchema: {
+				"Returns the content of a document (the HTML or Markdown source). Only part of a long document is returned. To read on, pass next_offset_chars as offset_chars",
+			inputSchema: args({
 				document: documentArg,
-				version: z.number().int().positive().optional().describe("省略すると最新の版"),
+				version: z.number().int().positive().optional().describe("Defaults to the latest version"),
 				offset_chars: z
 					.number()
 					.int()
 					.nonnegative()
 					.default(0)
-					.describe("読み始める位置。先頭からの文字数で、行数ではない"),
+					.describe(
+						"Where to start, counted in characters from the beginning, not in lines. To read on, pass the value of next_offset_chars",
+					),
 				limit_chars: z
 					.number()
 					.int()
 					.positive()
 					.max(200_000)
 					.default(DEFAULT_LIMIT_CHARS)
-					.describe("返す本文の最大の文字数"),
-			},
+					.describe("Maximum number of characters to return"),
+			}),
 			annotations: readOnly,
 		},
 		({ document, version, offset_chars: offset, limit_chars: limit }) =>
@@ -153,18 +295,18 @@ export function createMcpServer(
 				const id = documentId(document);
 				const found = await backend.detail(id);
 				const read = await backend.version(id, version ?? found.document.latestVersion);
-				const end = offset + limit;
+				const { start, end } = pageOf(read.content, offset, limit);
 				return {
 					id,
-					title: found.document.title,
+					title: found.document.title || UNTITLED,
 					format: found.document.format,
 					version: read.version,
 					length: read.content.length,
-					/** content の最初の文字がある行 */
-					line: lineAt(read.content, offset),
-					content: read.content.slice(offset, end),
-					...(end < read.content.length ? { nextOffsetChars: end } : {}),
-					images: read.assets.map((a) => a.ref),
+					/** Line that contains the first character of content */
+					line: lineAt(read.content, start),
+					content: read.content.slice(start, end),
+					...(end < read.content.length ? { next_offset_chars: end } : {}),
+					images: imagesOf(read.assets),
 				};
 			}),
 	);
@@ -172,13 +314,13 @@ export function createMcpServer(
 		"get_status",
 		{
 			description:
-				`レビューの状況を返す。該当するものがない項目は省く。
-- openComments：未解決のコメント。quote は対象の文章、target は対象の図や表。どちらもなければ文書全体へのコメント
-- humanEdits：最後の push より後に、人が直接書き換えた箇所。文の変更がなければ画像の差し替え
-- pendingProposals：承認待ちの提案
-- decidedProposals：最後の push より後に承認か拒否が決まった提案
-author が「自分」のものは、人が書いた。line は最新の版での行。今の本文に見つからなければ付かない。prefix と suffix は前後の文で、行と文だけでは場所が決まらないときに付く。`,
-			inputSchema: { document: documentArg },
+				`Returns the state of the review. Fields with nothing to report are omitted.
+- open_comments: comments that still need a response. quote is the text a comment is about, and target is the figure or table. If neither is present, the comment is on the whole document
+- human_edits: places the user rewrote after the last push. An entry without text means that an image was replaced
+- pending_proposals: proposals waiting for approval
+- decided_proposals: proposals approved or rejected after the last push
+An author of "user" means that a person wrote it in the browser. line is the line number in the latest version, and is omitted if the text is no longer there. A proposal with stale set to true can no longer be approved, because the text it changes is different now. If you still need the change, propose it again with propose_edits. before and after are the surrounding text, included when the line and the text do not identify a single place.`,
+			inputSchema: args({ document: documentArg }),
 			annotations: readOnly,
 		},
 		({ document }) => attempt(async () => {
@@ -191,49 +333,50 @@ author が「自分」のものは、人が書いた。line は最新の版で�
 	server.registerTool(
 		"propose_edits",
 		{
-			description: `本文の一部を変える提案を、まとめて出す。承認されるまで本文は変わらない。
-- old_text は元の本文（HTML のタグや Markdown の記号を含む）からそのまま写し、1か所に決まる長さにする。変える語とその前後だけの短い文にする。
-- 人は提案を1件ずつ承認か拒否する。関係のない変更は、別の件に分ける。
-- 位置が決まらない件は skipped に理由（code）と直し方を返し、残りは提案する。skipped の件だけを直して、もう一度呼ぶ。`,
-			inputSchema: {
+			description: `Proposes changes to parts of the content. The content does not change until the user approves them.
+- Copy old_text exactly from the source, including HTML tags and Markdown markup. Keep it short: the words that change, plus just enough around them to match a single place.
+- The user approves or rejects each edit separately, so put unrelated changes in separate edits.
+- An edit that conflicts with a pending proposal, whether from the user or an AI, is not proposed. Check pending_proposals in get_status first.
+- Edits that conflict or whose place cannot be determined are returned in skipped with a reason (code) and how to fix them. The others are proposed. Fix only the skipped edits and call the tool again.`,
+			inputSchema: args({
 				document: documentArg,
 				edits: z
 					.array(
-						z.object({
-							old_text: z.string().min(1).max(200_000).describe("変更前の文字列"),
-							new_text: z.string().max(200_000).describe("変更後の文字列。空なら削除"),
+						args({
+							old_text: z.string().min(1).max(200_000).describe("The text to replace"),
+							new_text: z.string().max(200_000).describe("The new text. Leave it empty to delete old_text"),
 							reason: z
 								.string()
 								.max(5000)
 								.default("")
-								.describe("変更の理由。人が承認するかどうかの判断に使う"),
+								.describe("Reason for the change. It helps the user decide whether to approve"),
 							replace_all: z
 								.boolean()
 								.default(false)
-								.describe("true なら、一致するすべての箇所に提案を1件ずつ出す"),
+								.describe("Set to true to create a proposal for every match"),
 							lines: z
 								.string()
 								.regex(LINES)
 								.optional()
-								.describe("探す行を絞る。例：12、12-20、3,10-12、120-"),
+								.describe("Limits the lines to search. Examples: 12 / 12-20 / 3,10-12 / 120-"),
 						}),
 					)
 					.min(1)
 					.max(100)
-					.describe("提案の一覧。1件ずつ承認か拒否される"),
+					.describe("The edits to propose. Each one is approved or rejected separately"),
 				split: z
 					.enum(["word", "cjk", "char"])
 					.default("word")
 					.describe(
-						"変わった箇所を画面に示す単位。word は語ごと（日本語などは1文字ごと）で、細切れになる箇所はまとめる。cjk は日本語などを含む件だけ、char はすべての件を、英数字も1文字ごとに示してまとめない",
+						"Unit in which the browser shows what changed. word compares word by word (character by character in Japanese, Chinese, and Korean) and merges small fragments. char compares every character and never merges. cjk does the same as char, but only for edits that contain Japanese, Chinese, or Korean",
 					),
 				version: z
 					.number()
 					.int()
 					.positive()
 					.optional()
-					.describe("read_document で読んだ版。指定すると、本文がそのあと変わっていたときに何もしない"),
-			},
+					.describe("The version you read with read_document. If the content has changed since then, nothing is proposed"),
+			}),
 			annotations: { ...additive, idempotentHint: true },
 		},
 		({ document, edits, split, version }) =>
@@ -242,26 +385,26 @@ author が「自分」のものは、人が書いた。line は最新の版で�
 				const { document: found, proposals } = await backend.detail(id);
 				if (version !== undefined && version !== found.latestVersion) {
 					throw new Error(
-						`本文は版${found.latestVersion}に変わっています。read_document で読み直してください`,
+						`The document is now at version ${found.latestVersion}. Read it again with read_document`,
 					);
 				}
 				const { content } = await backend.version(id, found.latestVersion);
 				const pending = proposals.filter((p) => p.status === "pending");
 				const { planned, skipped } = planEdits(content, edits, split, pending);
-				const proposed: unknown[] = [];
-				for (const { edit, reason, overlaps, ...rest } of planned) {
+				const created: unknown[] = [];
+				for (const { edit, reason, ...rest } of planned) {
 					try {
 						const made = await backend.propose(id, { edit, assets: [], reason });
-						proposed.push({ id: made.id, ...rest, ...(overlaps.length > 0 ? { overlaps } : {}) });
+						created.push({ id: made.id, ...rest });
 					} catch (error) {
 						const detail = error instanceof Error ? error.message : String(error);
 						skipped.push({ index: rest.index, code: "failed", detail });
 					}
 				}
-				const result = { version: found.latestVersion, proposed, skipped };
+				const result = { version: found.latestVersion, proposed: created, skipped };
 				const isDone = ({ code }: Skipped): boolean =>
 					code === "no_change" || code === "already_proposed";
-				if (proposed.length === 0 && !skipped.every(isDone)) {
+				if (created.length === 0 && !skipped.every(isDone)) {
 					throw new Error(JSON.stringify(result, null, 1));
 				}
 				return result;
@@ -270,121 +413,146 @@ author が「自分」のものは、人が書いた。line は最新の版で�
 	server.registerTool(
 		"add_comment",
 		{
-			description: "文書にコメントを付ける。人への質問や、判断してほしい点を書く",
-			inputSchema: {
+			description: "Adds a comment to a document. Use it for questions to the user and points they need to decide",
+			inputSchema: args({
 				document: documentArg,
-				body: z.string().min(1).max(20_000).describe("コメントの本文"),
+				body: z.string().trim().min(1).max(20_000).describe("Text of the comment"),
 				quote: z
 					.string()
 					.max(5000)
 					.default("")
 					.describe(
-						"対象の文章。画面に表示される文字をそのまま写す。本文になければエラーになる。省略すると文書全体へのコメントになる",
+						"The passage to comment on. Copy the text as displayed in the browser, long enough to match a single place. If it matches nothing or several places, the call fails. Omit it to comment on the whole document",
 					),
-			},
+				before: z
+					.string()
+					.max(1000)
+					.default("")
+					.describe("Text right before quote. Use it to pick the right place when quote appears several times"),
+				after: z
+					.string()
+					.max(1000)
+					.default("")
+					.describe("Text right after quote. Used in the same way as before"),
+			}),
 			annotations: additive,
 		},
-		({ document, body, quote }) =>
+		({ document, body, quote, before, after }) =>
 			attempt(async () => {
 				const id = documentId(document);
-				const anchor = quote.trim() ? { quote, prefix: "", suffix: "" } : null;
-				if (anchor) {
-					const { document: found } = await backend.detail(id);
-					const { content: source } = await backend.version(id, found.latestVersion);
-					if (!hasQuote(found.format, source, quote)) {
-						throw new Error(
-							"quote が本文に見つからないので、コメントを付けませんでした。read_document で今の本文を読み、タグや記号を除いた文字を写してください。スクリプトが表示する文字は引用できません。そのときは quote を省き、場所を body に書いてください",
-						);
-					}
-				}
-				return backend.comment(id, { body, anchor });
+				if (quote.trim() === "")
+					return commented(await backend.comment(id, { body, anchor: null }));
+				const { document: found } = await backend.detail(id);
+				const { content: source } = await backend.version(id, found.latestVersion);
+				const anchor = anchorOf(found.format, source, { quote, before, after });
+				return commented(await backend.comment(id, { body, anchor }));
 			}),
 	);
 	server.registerTool(
 		"reply_comment",
 		{
-			description: "コメントに返信する。解決済みにする操作は人が行う",
-			inputSchema: {
-				comment_id: z.string().describe("get_status の openComments にある id"),
-				body: z.string().min(1).max(20_000).describe("返信の本文。何をしたかを短く書く"),
-			},
-			annotations: additive,
+			description: "Replies to a comment. Sending the same text again right after your own reply adds nothing and returns that reply. Only the user can mark a comment as done. Replying to a comment that is done makes it open again",
+			inputSchema: args({
+				comment_id: z.string().describe("The id in open_comments from get_status"),
+				body: z.string().trim().min(1).max(20_000).describe("Text of the reply. Say briefly what you did"),
+			}),
+			annotations: { ...additive, idempotentHint: true },
 		},
 		({ comment_id: id, body }) => attempt(() => backend.reply(id, body)),
 	);
 
 	const { files, content } = tools;
+	const discardArg = z
+		.boolean()
+		.default(false)
+		.describe(
+			"Allows the push to undo what the user wrote in the browser. Push without it first. If the push is refused, put back every listed place that the user did not ask you to change. Set this to true only when all the remaining ones are changes the user asked for. They are returned in discarded",
+		);
 	if (files) {
 		server.registerTool(
 			"push_file",
 			{
 				description:
-					"手元の HTML か Markdown を、参照している画像・CSS ごと送り、レビュー用の URL を返す。同じパスから送ると、同じ URL の新しい版になる",
-				inputSchema: {
-					path: z.string().describe("送るファイルのパス"),
+					"Pushes a local HTML or Markdown file, together with the images and CSS it uses, and returns a URL for the review. Pushing the same path again creates a new version at the same URL. warnings lists the images and other files that the browser cannot show",
+				inputSchema: args({
+					path: z.string().describe("Path of the file to push"),
 					base_version: z
 						.number()
 						.int()
 						.positive()
 						.optional()
-						.describe("サーバー側の変更を取り込んだあとに、取り込んだ版の番号を指定する"),
-				},
+						.describe("After you merge the changes on the server, the number of the version you merged"),
+					discard_user_edits: discardArg,
+				}),
 				annotations: additive,
 			},
-			({ path, base_version: base }) => attempt(() => files.push(path, base)),
+			({ path, base_version: base, discard_user_edits: discardUserEdits }) =>
+				attempt(() => files.push(path, { base, discardUserEdits })),
 		);
 		server.registerTool(
 			"add_image",
 			{
 				description:
-					"画像の差し替えか追加を提案する。replaces か insert_after のどちらかを指定する",
-				inputSchema: {
+					"Proposes replacing or adding an image. Specify either replaces or insert_after",
+				inputSchema: args({
 					document: documentArg,
-					path: z.string().describe("送る画像のパス"),
+					path: z.string().describe("Path of the image to send"),
 					replaces: z
 						.string()
 						.optional()
-						.describe("差し替える画像。read_document の images にある名前"),
+						.describe("The image to replace, as named in images from read_document"),
 					insert_after: z
 						.string()
 						.optional()
-						.describe("この文字列の直後に画像を入れる。元の本文の中で1か所に決まる文字列にする"),
-					alt: z.string().max(1000).default("").describe("画像の説明"),
+						.describe("Inserts the image right after this text. It must appear exactly once in the source"),
+					alt: z.string().max(1000).default("").describe("Description of the image"),
 					reason: z
 						.string()
 						.max(5000)
 						.default("")
-						.describe("変更の理由。人が承認するかどうかの判断に使う"),
-				},
+						.describe("Reason for the change. It helps the user decide whether to approve"),
+				}),
 				annotations: additive,
 			},
 			({ document, path, replaces, insert_after: after, alt, reason }) =>
 				attempt(async () => {
 					if ((replaces === undefined) === (after === undefined)) {
-						throw new Error("replaces か insert_after のどちらか一方を指定してください");
+						throw new Error("Specify either replaces or insert_after, but not both");
 					}
 					const id = documentId(document);
 					const { document: found } = await backend.detail(id);
 					const { content: source, assets } = await backend.version(id, found.latestVersion);
-					if (replaces !== undefined && !assets.some((a) => a.ref === replaces)) {
-						throw new Error(`${replaces} という画像はこの文書にありません`);
+					const images = imagesOf(assets);
+					if (replaces !== undefined && !images.includes(replaces)) {
+						const list = images.length > 0
+							? `Images that can be replaced: ${images.join(", ")}`
+							: "It has no images that can be replaced";
+						throw new Error(`The document has no image named ${replaces}. ${list}`);
 					}
 					if (after !== undefined) {
 						const at = locateEdit(source, { before: after, prefix: "", suffix: "" });
-						if ("matches" in at) throw new Error(`insert_after が本文に${at.matches}か所あります`);
+						if ("matches" in at) throw new Error(at.matches === 0 ? "insert_after was not found in the document" : `insert_after appears ${at.matches} times in the document`);
 					}
 					const image = await files.image(path);
 					if (replaces !== undefined) {
-						return backend.propose(id, { edit: null, assets: [{ ...image, ref: replaces }], reason });
+						return proposed(
+							await backend.propose(id, {
+								edit: null,
+								assets: [{ ...image, ref: replaces }],
+								reason,
+							}),
+						);
 					}
 					const before = after ?? "";
 					const gap = found.format === "markdown" ? "\n\n" : "\n";
 					const markup = imageMarkup(found.format, image.ref, alt);
-					return backend.propose(id, {
-						edit: { before, after: `${before}${gap}${markup}`, prefix: "", suffix: "" },
-						assets: [image],
-						reason,
-					});
+					return proposed(
+						await backend.propose(id, {
+							edit: { before, after: `${before}${gap}${markup}`, prefix: "", suffix: "" },
+							assets: [image],
+							reason,
+						}),
+					);
 				}),
 		);
 	}
@@ -393,17 +561,21 @@ author が「自分」のものは、人が書いた。line は最新の版で�
 			"push_document",
 			{
 				description:
-					"本文を直接送って文書を作り、レビュー用の URL を返す。同じ name で送ると、同じ URL の新しい版になる。手元のファイルや画像は送れない",
-				inputSchema: {
-					name: z.string().min(1).max(200).describe("文書の名前。例：report.html"),
-					format: z.enum(["html", "markdown"]).describe("content の形式"),
-					content: z.string().min(1).describe("文書の全文"),
-					base_version: z.number().int().positive().optional().describe("最後に見た版の番号"),
-				},
+					"Creates a document from the content you pass in, and returns a URL for the review. Using the same name again creates a new version at the same URL, which requires base_version. Local files cannot be sent, so embed images in the content as data URIs. warnings lists the images and other files that the browser cannot show",
+				inputSchema: args({
+					name: z.string().min(1).max(200).describe("Name of the document, such as report.html"),
+					format: z.enum(["html", "markdown"]).describe("Format of content"),
+					content: z.string().min(1).describe("The whole document, up to 7.5 MB in UTF-8"),
+					base_version: z.number().int().positive().optional()
+						.describe(
+							"Required when you update a document with the same name: the version you read with read_document, or the version that the previous push_document returned. Omit it for a new document",
+						),
+					discard_user_edits: discardArg,
+				}),
 				annotations: additive,
 			},
-			({ name, format, content: body, base_version: base }) =>
-				attempt(() => content.push({ name, format, content: body, base })),
+			({ name, format, content: body, base_version: base, discard_user_edits: discardUserEdits }) =>
+				attempt(() => content.push({ name, format, content: body }, { base, discardUserEdits })),
 		);
 	}
 	return server;

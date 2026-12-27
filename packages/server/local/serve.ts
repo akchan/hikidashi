@@ -1,4 +1,4 @@
-// Cloudflare を使わず、手元の Node.js だけで動かすサーバー
+// Server that runs on local Node.js alone, without Cloudflare
 import { existsSync, globSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { Server } from "node:http";
@@ -29,31 +29,40 @@ const TYPES: Record<string, string> = {
 };
 
 export type ServeOptions = {
-	/** データを置くフォルダ */
+	/** Folder that holds the data */
 	folder: string;
-	/** 0 なら空いているポートを使う */
+	/** 0 picks any free port */
 	port: number;
-	/** CLI が使うトークン */
+	/** Token used by the CLI */
 	token: string;
-	/** 最後の更新から何日で文書を消すか。null なら消さない。省略すると前回の設定のまま */
+	/**
+	 * Days after the last update before a document is deleted. null means never. If omitted, the
+	 * previous setting is kept
+	 */
 	retentionDays?: number | null | undefined;
-	/** ブラウザのログインをすべて無効にする */
+	/** Invalidates every browser session */
 	resetSessions?: boolean;
-	/** 設定を変えると、すぐに消える文書があるときに呼ぶ。false を返すと、何も変えずにやめる */
+	/**
+	 * Called when a new setting would delete documents right away. Returning false cancels without
+	 * changing anything
+	 */
 	confirmDeletion(count: number): Promise<boolean>;
-	/** 画面のファイルのあるフォルダ */
+	/** Folder that contains the UI files */
 	ui?: string;
 };
 export type LocalServer = {
 	url: string;
 	port: number;
 	retentionDays: number | null;
-	/** 1回だけ使えるログイン用の URL を作る */
+	/** Creates a login URL that works only once */
 	loginUrl(): string;
 	close(): Promise<void>;
 };
 
-/** 起動する。文書が消えることを断られたら、何も変えずに undefined を返す */
+/**
+ * Starts the server. If the user declines the deletion of documents, returns undefined without
+ * changing anything
+ */
 export async function serve(options: ServeOptions): Promise<LocalServer | undefined> {
 	const assets = uiFiles(options.ui ?? BUILT_UI);
 	const store = new LocalStore(options.folder);
@@ -63,7 +72,7 @@ export async function serve(options: ServeOptions): Promise<LocalServer | undefi
 			new Documents(
 				{
 					...store.storage,
-					// 期限は、時刻を決めずに1時間ごとに調べる
+					// Expiration is checked every hour instead of at a scheduled time
 					setAlarm: () => undefined,
 					broadcast: (message) => {
 						for (const socket of sockets.clients) socket.send(message);
@@ -104,15 +113,14 @@ export async function serve(options: ServeOptions): Promise<LocalServer | undefi
 				if (isLogin && isLocalHost(request.url)) return auth.login(request);
 				const response = await app.fetch(request, {});
 				const wantsPage = request.headers.get("Accept")?.includes("text/html");
-				return response.status === 401 && wantsPage
-					? loginPage(401, "ログインしていません")
-					: response;
+				return response.status === 401 && wantsPage ? loginPage(request, "missing") : response;
 			},
 		}) as Server;
 		server.on("upgrade", (incoming, socket, head) => {
 			socket.on("error", () => socket.destroy());
 			void (async () => {
-				// ログインや Origin の検査を通すため、普通のリクエストとして処理してから切り替える
+				// Process it as a regular request before upgrading, so that it goes through the login and
+				// Origin checks
 				const headers = new Headers();
 				for (const [name, value] of Object.entries(incoming.headers)) {
 					if (value !== undefined) headers.set(name, String(value));
@@ -131,7 +139,7 @@ export async function serve(options: ServeOptions): Promise<LocalServer | undefi
 			})().catch(() => socket.destroy());
 		});
 
-		// 他のコンピューターからは接続できないようにする
+		// Do not accept connections from other computers
 		await new Promise<void>((done, fail) => {
 			server.once("error", fail);
 			server.listen(options.port, "127.0.0.1", () => {
@@ -140,7 +148,7 @@ export async function serve(options: ServeOptions): Promise<LocalServer | undefi
 			});
 		}).catch((error: unknown) => {
 			if (error instanceof Error && "code" in error && error.code === "EADDRINUSE") {
-				throw new Error(`ポート ${options.port} は使用中です。--port で別の番号を指定してください`);
+				throw new Error(`Port ${options.port} is already in use. Specify another one with --port`);
 			}
 			throw error;
 		});
@@ -150,7 +158,7 @@ export async function serve(options: ServeOptions): Promise<LocalServer | undefi
 		expire();
 		const timer = setInterval(expire, EXPIRE_INTERVAL);
 		const { port } = server.address() as AddressInfo;
-		// localhost は [::1] につながることがあり、そこでは別のサーバーが待ち受けているかもしれない
+		// localhost can resolve to [::1], where a different server may be listening
 		const url = `http://127.0.0.1:${port}`;
 		return {
 			url,
@@ -173,7 +181,7 @@ export async function serve(options: ServeOptions): Promise<LocalServer | undefi
 	}
 }
 
-/** 日数を変えたことで、すぐに消える文書の数 */
+/** Number of documents that would be deleted right away because of the new setting */
 function newlyExpired(documents: Documents, days: number): number {
 	const now = Date.now();
 	return documents
@@ -184,9 +192,9 @@ function newlyExpired(documents: Documents, days: number): number {
 
 function uiFiles(folder: string): (request: Request) => Promise<Response> {
 	if (!existsSync(join(folder, "index.html"))) {
-		throw new Error("画面のファイルがありません。先に npm run build:local を実行してください");
+		throw new Error("The UI files are missing. Run npm run build:local first");
 	}
-	// 最初に一覧を作り、その中のファイルだけを返す
+	// List the files up front and serve only those
 	const files = new Map(
 		globSync("**/*", { cwd: folder })
 			.filter((name) => statSync(join(folder, name)).isFile())
@@ -199,7 +207,7 @@ function uiFiles(folder: string): (request: Request) => Promise<Response> {
 		return new Response(new Uint8Array(await readFile(file)), {
 			headers: {
 				"Content-Type": TYPES[extname(file)] ?? "application/octet-stream",
-				// assets の中のファイルは、中身が変わると名前も変わる
+				// Files in assets get a new name whenever their contents change
 				"Cache-Control":
 					file !== index && pathname.startsWith("/assets/")
 						? "private, max-age=31536000, immutable"

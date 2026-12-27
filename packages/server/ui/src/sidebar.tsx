@@ -1,103 +1,164 @@
 import type { DocumentSummary } from "@hikidashi/core";
 import { z } from "zod";
-import { useId, useRef, useState, type MouseEvent } from "react";
+import { useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { send, useAction } from "./api.ts";
+import { LOCALE, shortcut, t, titleOf } from "./i18n.ts";
 import { ErrorNote, Modal, Time } from "./parts.tsx";
 import { ResizeHandle, useWidth } from "./resize.tsx";
 import { navigate, routePath } from "./route.ts";
 import { toggleSidebar, useSide } from "./stored.ts";
 
 const WARN_BEFORE = 7 * 24 * 60 * 60 * 1000;
-const dateOnly = new Intl.DateTimeFormat("ja-JP", { month: "long", day: "numeric" });
+const dateOnly = new Intl.DateTimeFormat(LOCALE, {
+	month: LOCALE === "ja-JP" ? "long" : "short",
+	day: "numeric",
+});
 
 export function Sidebar({
 	documents,
 	current,
-	connected,
-	dirty,
+	failed,
+	onRemoved,
 }: {
 	documents: DocumentSummary[];
 	current: string | undefined;
-	connected: boolean;
-	/** 保存していない書き換えがある文書 */
-	dirty: ReadonlySet<string>;
+	/** Documents with edits that could not be saved */
+	failed: ReadonlySet<string>;
+	/** Called after a document is deleted, to drop its unsaved edits */
+	onRemoved: (id: string) => void;
 }) {
 	const isOpen = useSide() === "documents";
 	const pane = useWidth("sidebar-width", 200, 160, 480);
 	const [showArchived, setShowArchived] = useState(false);
 	const create = useAction(async () => {
 		const { id } = z.object({ id: z.string() }).parse(await send("POST", "/api/documents"));
-		setShowArchived(false);
+		switchList(false);
 		navigate(routePath(id));
 	});
 	const archived = documents.filter((d) => d.archived).length;
-	const visible = documents.filter((d) => d.archived === showArchived || d.id === current);
-	const hosts = [...Map.groupBy(visible, (d) => d.sourceHost)];
+	/** Documents that no longer belong in this list and are fading out of it */
+	const [leaving, setLeaving] = useState<ReadonlySet<string>>(new Set());
+	const [previous, setPrevious] = useState(documents);
+	if (previous !== documents) {
+		setPrevious(documents);
+		const wasListed = new Set(previous.filter((d) => d.archived === showArchived).map((d) => d.id));
+		const left = documents.filter((d) => d.archived !== showArchived && wasListed.has(d.id));
+		if (left.length > 0) setLeaving(new Set([...leaving, ...left.map((d) => d.id)]));
+	}
+	// The error is about the last attempt, so do not keep it while the user does something else
+	const [opened, setOpened] = useState(current);
+	if (opened !== current) {
+		setOpened(current);
+		if (create.isError) create.reset();
+	}
+	const switchList = (next: boolean): void => {
+		setShowArchived(next);
+		setLeaving(new Set());
+	};
+	const isLeaving = (d: DocumentSummary): boolean =>
+		d.archived !== showArchived && leaving.has(d.id);
+	const isWholeLeaving = (items: DocumentSummary[]): boolean =>
+		items.length > 0 && items.every(isLeaving) && hostOf(items[0] as DocumentSummary) !== "";
+	const forget = (gone: DocumentSummary[]): void =>
+		setLeaving((old) => new Set([...old].filter((id) => !gone.some((d) => d.id === id))));
+	const visible = documents.filter((d) => d.archived === showArchived || isLeaving(d));
+	// Documents written in the browser come first. The order of the others does not depend on updates
+	const groups = Map.groupBy(visible, hostOf);
+	if (!showArchived && !groups.has("")) groups.set("", []);
+	const hosts = [...groups].sort(([a], [b]) => a.localeCompare(b, LOCALE, { numeric: true }));
 	return (
 		<>
 			{!isOpen && (
-				<div className="fixed top-3 left-3 z-20">
+				// Folding the buttons at the top right hides this one too, as it can cover the title
+				<div className="fixed top-3 left-3 z-20 group-has-[[data-folded]]/app:hidden">
 					<SidebarButton open={false} />
 				</div>
 			)}
 			<aside
 				className={`relative shrink-0 flex-col bg-base-200 ${isOpen ? "flex" : "hidden"}`}
 				style={{ width: pane.width }}
-				aria-label="文書の一覧"
+				aria-label={t("文書の一覧", "Documents")}
 			>
-				<ResizeHandle label="左の欄の幅" pane={pane} />
-				<header className="flex h-14 shrink-0 items-center justify-between px-4">
+				<ResizeHandle label={t("左の欄の幅", "Width of the left panel")} pane={pane} />
+				<header className="flex h-14 shrink-0 items-center justify-between gap-2 px-4">
 					<h1 className="text-[0.9375rem] font-bold tracking-tight">hikidashi</h1>
-					<span className="flex items-center gap-2">
-						{!connected && (
-							<span role="status" className="text-xs text-base-content/60">
-								再接続中
-							</span>
-						)}
-						<SidebarButton open />
-					</span>
+					<SidebarButton open />
 				</header>
-				<nav className="min-h-0 flex-1 overflow-y-auto pb-4" aria-label="文書">
-					{hosts.map(([host, items]) => (
-						<section key={host} className="mb-4">
-							<h2 className="truncate px-4 pb-1.5 text-xs text-base-content/60" title={host}>
-								{host}
-							</h2>
-							<ul>
-								{items.map((document) => (
-									<li key={document.id} className="group relative">
-										<DocumentTab
-											document={document}
-											active={document.id === current}
-											dirty={dirty.has(document.id)}
-										/>
-										<DocumentMenu document={document} active={document.id === current} />
-									</li>
-								))}
-							</ul>
-						</section>
-					))}
-					{!showArchived && (
-						<>
-							<button
-								type="button"
-								className="ml-2 w-[calc(100%-0.5rem)] cursor-pointer truncate rounded-l-box px-2 py-2 text-left text-[0.8125rem] text-base-content/70 hover:bg-base-300/50 hover:text-base-content focus-visible:-outline-offset-2"
-								disabled={create.isPending}
-								onClick={() => create.mutate()}
-							>
-								＋ 新しいドキュメント
-							</button>
-							<ErrorNote error={create.error} />
-						</>
+				<nav className="min-h-0 flex-1 overflow-y-auto pb-4" aria-label={t("文書", "Documents")}>
+					{showArchived && (
+						<h2 className="px-4 pb-3 text-[0.8125rem] font-semibold">
+							{t("アーカイブ", "Archive")}
+						</h2>
 					)}
+					{hosts.map(([host, items]) => (
+						<Leaving key={host} active={isWholeLeaving(items)} onGone={() => forget(items)}>
+							<section className="pb-4">
+								<div className="flex items-center justify-between gap-2 pr-2 pb-1.5 pl-4">
+									<h2 className="truncate text-xs text-base-content/60" title={host}>
+										{host || t("ブラウザで作成", "Created in the browser")}
+									</h2>
+									{host === "" && !showArchived && (
+										<button
+											type="button"
+											title={t("新しい文書", "New document")}
+											aria-label={t("新しい文書", "New document")}
+											className="btn btn-square shrink-0 text-base-content/70 btn-ghost btn-xs"
+											disabled={create.isPending}
+											onClick={() => create.mutate()}
+										>
+											<svg
+												viewBox="0 0 16 16"
+												className="size-4 fill-none stroke-current"
+												aria-hidden="true"
+											>
+												<circle cx="8" cy="8" r="6" strokeWidth="1.2" />
+												<path d="M8 5.2v5.6M5.2 8h5.6" strokeWidth="1.2" strokeLinecap="round" />
+											</svg>
+										</button>
+									)}
+								</div>
+								{host === "" && !showArchived && (
+									<div className="px-4">
+										<ErrorNote error={create.error} />
+									</div>
+								)}
+								<ul>
+									{items.map((document) => (
+										<li key={document.id}>
+											<Leaving
+												active={isLeaving(document) && !isWholeLeaving(items)}
+												onGone={() => forget([document])}
+											>
+												<div className="group relative">
+													<DocumentTab
+														document={document}
+														active={document.id === current}
+														failed={failed.has(document.id)}
+													/>
+													<DocumentMenu
+														document={document}
+														active={document.id === current}
+														failed={failed.has(document.id)}
+														onRemoved={onRemoved}
+													/>
+												</div>
+											</Leaving>
+										</li>
+									))}
+								</ul>
+							</section>
+						</Leaving>
+					))}
 				</nav>
 				{(archived > 0 || showArchived) && (
 					<button
 						type="button"
 						className="shrink-0 cursor-pointer border-t border-base-300 px-4 py-3 text-left text-xs text-base-content/70 hover:text-base-content"
-						onClick={() => setShowArchived(!showArchived)}
+						onClick={() => switchList(!showArchived)}
 					>
-						{showArchived ? "一覧に戻る" : `アーカイブ（${archived}）`}
+						{showArchived
+							? t("← 文書の一覧", "← Documents")
+							: t(`アーカイブ（${archived}）`, `Archive (${archived})`)}
 					</button>
 				)}
 			</aside>
@@ -105,12 +166,34 @@ export function Sidebar({
 	);
 }
 
+/** A document pushed to /mcp has the name of its sender, such as codex@server1, as its source */
+const hostOf = (d: DocumentSummary): string => d.sourceHost.replace(/^.*@/, "");
+
+/** While active, fades its content out, closes the gap it leaves, and then calls onGone */
+const Leaving = ({
+	active,
+	onGone,
+	children,
+}: {
+	active: boolean;
+	onGone: () => void;
+	children: ReactNode;
+}) => (
+	<div
+		className={`grid grid-cols-[minmax(0,1fr)] ${active ? "leaving" : ""}`}
+		inert={active}
+		onAnimationEnd={(event) => event.target === event.currentTarget && onGone()}
+	>
+		{children}
+	</div>
+);
+
 const SidebarButton = ({ open }: { open: boolean }) => (
 	<button
 		type="button"
-		title={`左の欄を${open ? "閉じる" : "開く"}（⌘B）`}
-		aria-label={`左の欄を${open ? "閉じる" : "開く"}`}
-		className={`btn btn-square btn-sm ${open ? "btn-ghost -mr-2 text-base-content/60" : "border-base-300 bg-base-100 shadow-sm"}`}
+		title={`${toggleLabel(open)}${t(`（${shortcut("B")}）`, ` (${shortcut("B")})`)}`}
+		aria-label={toggleLabel(open)}
+		className={`btn btn-square shrink-0 btn-sm ${open ? "btn-ghost -mr-2 text-base-content/60" : "border-base-300 bg-base-100 shadow-sm"}`}
 		onClick={toggleSidebar}
 	>
 		<svg viewBox="0 0 16 16" className="size-4 fill-none stroke-current" aria-hidden="true">
@@ -120,18 +203,21 @@ const SidebarButton = ({ open }: { open: boolean }) => (
 	</button>
 );
 
+const toggleLabel = (open: boolean): string =>
+	open ? t("左の欄を閉じる", "Close the left panel") : t("左の欄を開く", "Open the left panel");
+
 function DocumentTab({
 	document: d,
 	active,
-	dirty,
+	failed,
 }: {
 	document: DocumentSummary;
 	active: boolean;
-	dirty: boolean;
+	failed: boolean;
 }) {
 	const path = routePath(d.id);
 	const open = (event: MouseEvent): void => {
-		// 別のタブで開く操作はブラウザに任せる
+		// Leave opening in a new tab to the browser
 		if (event.metaKey || event.ctrlKey || event.shiftKey) return;
 		event.preventDefault();
 		if (!active) navigate(path);
@@ -139,7 +225,7 @@ function DocumentTab({
 	return (
 		<a
 			href={path}
-			title={`${d.title}\n${d.sourcePath}`}
+			title={`${titleOf(d)}\n${d.sourcePath}`}
 			onClick={open}
 			aria-current={active ? "page" : undefined}
 			className={`ml-2 block rounded-l-box py-2 pr-9 pl-2 focus-visible:-outline-offset-2 ${
@@ -153,16 +239,16 @@ function DocumentTab({
 				<span
 					className={`truncate text-[0.8125rem] leading-snug ${active || d.unread > 0 ? "font-semibold" : ""}`}
 				>
-					{d.title}
-					{d.unread > 0 && <span className="sr-only">（未読{d.unread}件）</span>}
+					{titleOf(d)}
+					{d.unread > 0 && <span className="sr-only">{t("（未読）", " (unread)")}</span>}
 				</span>
 			</span>
-			<span className="mt-1 flex items-center gap-2 pl-3 text-xs whitespace-nowrap text-base-content/60 tabular-nums">
-				{dirty ? <span className="text-accent">未保存</span> : <Time at={d.updatedAt} />}
-				{d.pendingProposals > 0 && (
-					<span className="text-base-content">提案 {d.pendingProposals}</span>
+			<span className="mt-1 block pl-3 text-xs whitespace-nowrap text-base-content/60 tabular-nums">
+				{failed ? (
+					<span className="text-accent">{t("保存できていません", "Not saved")}</span>
+				) : (
+					<Time at={d.updatedAt} />
 				)}
-				{d.openComments > 0 && <span>コメント {d.openComments}</span>}
 			</span>
 			<Expiry document={d} />
 		</a>
@@ -173,20 +259,36 @@ function Expiry({ document }: { document: DocumentSummary }) {
 	if (document.expiresAt === null || document.expiresAt - Date.now() > WARN_BEFORE) return null;
 	return (
 		<span className="mt-1 ml-3 inline-block rounded-selector bg-warning px-1.5 py-0.5 text-xs text-warning-content">
-			{dateOnly.format(document.expiresAt)}に自動削除
+			{t(
+				`${dateOnly.format(document.expiresAt)}に自動削除`,
+				`Deletes on ${dateOnly.format(document.expiresAt)}`,
+			)}
 		</span>
 	);
 }
 
-function DocumentMenu({ document: d, active }: { document: DocumentSummary; active: boolean }) {
+function DocumentMenu({
+	document: d,
+	active,
+	failed,
+	onRemoved,
+}: {
+	document: DocumentSummary;
+	active: boolean;
+	/** Whether there are edits that could not be saved, which would be lost */
+	failed: boolean;
+	onRemoved: (id: string) => void;
+}) {
 	const menuId = useId();
 	const menu = useRef<HTMLDivElement>(null);
-	const [confirming, setConfirming] = useState(false);
+	const [confirming, setConfirming] = useState<"archive" | "delete">();
+	const close = (): void => setConfirming(undefined);
 	const archive = useAction(() =>
 		send("PUT", `/api/documents/${d.id}/archived`, { archived: !d.archived }),
 	);
 	const remove = useAction(async () => {
 		await send("DELETE", `/api/documents/${d.id}`);
+		onRemoved(d.id);
 		if (active) navigate("/");
 	});
 	const item =
@@ -196,10 +298,12 @@ function DocumentMenu({ document: d, active }: { document: DocumentSummary; acti
 			<button
 				type="button"
 				popoverTarget={menuId}
-				aria-label={`${d.title}の操作`}
+				aria-label={t(`${titleOf(d)}の操作`, `Actions for ${titleOf(d)}`)}
 				className="absolute top-1.5 right-1.5 grid size-7 cursor-pointer place-items-center rounded-field text-base-content/60 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-base-300 hover:text-base-content has-[+:popover-open]:opacity-100"
 				onClick={(event) => {
-					// 一覧のスクロールに隠れないように最前面に出すので、位置はボタンから決める
+					archive.reset();
+					// The menu is shown in the top layer so that the scrolling list does not clip it, so
+					// position it from the button
 					const box = event.currentTarget.getBoundingClientRect();
 					menu.current?.style.setProperty("left", `${box.left}px`);
 					menu.current?.style.setProperty("top", `${Math.min(box.bottom + 4, innerHeight - 96)}px`);
@@ -215,39 +319,82 @@ function DocumentMenu({ document: d, active }: { document: DocumentSummary; acti
 				ref={menu}
 				id={menuId}
 				popover="auto"
-				className="fixed m-0 w-36 rounded-box border border-base-300 bg-base-100 p-1 text-base-content shadow-lg"
+				className="fixed m-0 w-44 rounded-box border border-base-300 bg-base-100 p-1 text-base-content shadow-lg"
 			>
 				<button
 					type="button"
 					className={item}
 					onClick={() => {
 						menu.current?.hidePopover();
-						archive.mutate();
+						if (failed && !d.archived) setConfirming("archive");
+						else archive.mutate();
 					}}
 				>
-					{d.archived ? "一覧に戻す" : "アーカイブ"}
+					{d.archived ? t("アーカイブから出す", "Unarchive") : t("アーカイブする", "Archive")}
 				</button>
 				<button
 					type="button"
 					className={`${item} text-error`}
 					onClick={() => {
 						menu.current?.hidePopover();
-						setConfirming(true);
+						setConfirming("delete");
 					}}
 				>
-					削除
+					{t("削除する", "Delete")}
 				</button>
 			</div>
-			{confirming && (
-				<Modal title="この文書を削除しますか？" onClose={() => setConfirming(false)}>
+			{confirming !== "archive" && archive.error && (
+				<div className="px-2 py-1">
+					<ErrorNote error={archive.error} />
+				</div>
+			)}
+			{confirming === "archive" && (
+				<Modal
+					title={t("保存できていない書き換えがあります", "Some edits could not be saved")}
+					onClose={close}
+				>
 					<p className="text-sm leading-relaxed">
-						「{d.title}
-						」の版、コメント、提案をすべて削除します。画面からは元に戻せません。手元のファイルは残ります。
+						{t(
+							`「${titleOf(d)}」の書き換えは、アーカイブしても保存されません。残すには、先に文書を開いて「もう一度保存する」を押してください。`,
+							`Archiving “${titleOf(d)}” does not save its edits. To keep them, open the document and try to save again first.`,
+						)}
 					</p>
+					<ErrorNote error={archive.error} />
+					<div className="modal-action">
+						<button type="button" className="btn btn-ghost" onClick={close}>
+							{t("やめる", "Cancel")}
+						</button>
+						<button
+							type="button"
+							className="btn btn-primary"
+							disabled={archive.isPending}
+							onClick={() => archive.mutate(undefined, { onSuccess: close })}
+						>
+							{t("保存せずにアーカイブする", "Archive without saving")}
+						</button>
+					</div>
+				</Modal>
+			)}
+			{confirming === "delete" && (
+				<Modal title={t("この文書を削除しますか？", "Delete this document?")} onClose={close}>
+					<p className="text-sm leading-relaxed">
+						{t(
+							`「${titleOf(d)}」の版、コメント、提案をすべて削除します。画面からは元に戻せません。手元のファイルは残ります。`,
+							`This deletes every version, comment, and proposal of “${titleOf(d)}”, and it cannot be undone here. The file on your computer is kept.`,
+						)}
+					</p>
+					{failed && (
+						<p className="mt-2 text-sm leading-relaxed font-semibold">
+							{t(
+								"保存できていない書き換えも失われます。",
+								"The edits that could not be saved will be lost as well.",
+							)}
+						</p>
+					)}
 					<ErrorNote error={remove.error} />
 					<div className="modal-action">
-						<button type="button" className="btn btn-ghost" onClick={() => setConfirming(false)}>
-							やめる
+						<button type="button" className="btn btn-ghost" onClick={close}>
+							{t("やめる", "Cancel")}
 						</button>
 						<button
 							type="button"
@@ -255,7 +402,7 @@ function DocumentMenu({ document: d, active }: { document: DocumentSummary; acti
 							disabled={remove.isPending}
 							onClick={() => remove.mutate()}
 						>
-							削除する
+							{t("削除する", "Delete")}
 						</button>
 					</div>
 				</Modal>

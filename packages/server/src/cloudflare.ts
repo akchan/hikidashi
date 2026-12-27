@@ -3,7 +3,7 @@ import { createApp } from "./app.ts";
 import { authenticate } from "./auth.ts";
 
 export const app = createApp<Env>((env) => {
-	// 自分だけの道具なので、保存先は1つだけ
+	// This is a single-user tool, so there is only one place to store data
 	const workspace = exports.Workspace.getByName("default");
 	return {
 		workspace,

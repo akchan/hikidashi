@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { defineConfig } from "vite-plus";
 
-// 文書の処理のテストを、手元の Node.js と node:sqlite でも動かす
+// Runs the document tests on local Node.js and node:sqlite as well
 export default defineConfig({
 	resolve: {
 		alias: [

@@ -1,7 +1,9 @@
-// 資料を表示する隔離した枠。本文は画面側から postMessage で受け取り、document.write で書き込む。
-// CSP は応答ヘッダーに付けるので、書き込んだ本文にも効き、資料側からは外せない。
+// The sandboxed frame that displays documents. It receives the content from the UI through
+// postMessage and writes it with document.write.
+// The CSP is set in the response header, so it also applies to the written content and the document
+// cannot remove it.
 
-/** 部品（スクリプト・CSS・フォント）の読み込みを許す配布元 */
+/** Origins from which scripts, CSS, and fonts may be loaded */
 const CDN = [
 	"https://cdn.jsdelivr.net",
 	"https://unpkg.com",

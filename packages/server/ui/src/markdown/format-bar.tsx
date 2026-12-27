@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { count as counted, shortcut, t } from "../i18n.ts";
 import { Dropdown, tool } from "../tools.tsx";
 import type { Block, Formats, Inline } from "./format.ts";
 
@@ -14,29 +15,37 @@ const Arrow = () => (
 );
 
 const INLINES: Array<[Inline, string, ReactNode]> = [
-	["strong", "太字", <b key="b">B</b>],
+	["strong", t("太字", "Bold"), <b key="b">B</b>],
 	[
 		"em",
-		"斜体",
+		t("斜体", "Italic"),
 		<i key="i" className="font-serif">
 			I
 		</i>,
 	],
-	["strike", "取り消し線", <s key="s">S</s>],
-	["code", "コード", <Icon key="c" path="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" />],
+	["strike", t("取り消し線", "Strikethrough"), <s key="s">S</s>],
+	[
+		"code",
+		t("コード", "Code"),
+		<Icon key="c" path="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" />,
+	],
 	[
 		"math",
-		"数式",
+		t("数式", "Formula"),
 		<i key="m" className="font-serif">
 			x²
 		</i>,
 	],
 ];
 const BLOCKS: Array<[Block, string]> = [
-	["bullet", "箇条書き"],
-	["number", "番号付きリスト"],
-	["task", "チェックリスト"],
-	["quote", "引用"],
+	["bullet", t("箇条書き", "Bulleted list")],
+	["number", t("番号付きリスト", "Numbered list")],
+	["task", t("チェックリスト", "Checklist")],
+	["quote", t("引用", "Quote")],
+];
+const LEVELS = [
+	t("本文", "Text"),
+	...[1, 2, 3, 4, 5, 6].map((n) => t(`見出し${n}`, `Heading ${n}`)),
 ];
 const COLUMNS = 6;
 const ROWS = 4;
@@ -72,32 +81,32 @@ export type FormatActions = {
 	onImage: () => void;
 };
 
-/** 選んだ文章に書式を付け、表などを加えるボタン */
+/** Buttons for formatting the selected text and inserting tables and other elements */
 export function FormatBar({ formats, ...on }: { formats: Formats } & FormatActions) {
 	const { heading, block, inline } = formats;
 	const isAll = formats.scope === "all";
 	return (
 		<div
 			role="toolbar"
-			aria-label="書式"
+			aria-label={t("書式", "Formatting")}
 			className="flex h-8 items-center gap-0.5 rounded-field border border-base-300 bg-base-100 px-0.5 text-xs text-base-content shadow-md"
-			// 本文の選択を保つ
+			// Keep the selection in the content
 			onMouseDown={(event) => event.preventDefault()}
 		>
 			{isAll && (
 				<Dropdown
-					label="見出し"
+					label={t("見出し", "Heading")}
 					align="left"
 					content={
 						<>
-							{heading ? `見出し${heading}` : "本文"}
+							{LEVELS[heading ?? 0]}
 							<Arrow />
 						</>
 					}
 				>
 					{(id) => (
 						<div role="menu" className="p-1">
-							{["本文", "見出し1", "見出し2", "見出し3", "見出し4"].map((name, level) => (
+							{LEVELS.slice(0, 5).map((name, level) => (
 								<Item
 									key={name}
 									menu={id}
@@ -124,7 +133,11 @@ export function FormatBar({ formats, ...on }: { formats: Formats } & FormatActio
 				<button
 					key={kind}
 					type="button"
-					title={label}
+					title={
+						kind === "strong"
+							? `${label}${t(`（${shortcut("B")}）`, ` (${shortcut("B")})`)}`
+							: label
+					}
 					aria-label={label}
 					aria-pressed={inline.has(kind)}
 					className={`${tool} text-[0.8125rem] ${inline.has(kind) ? "bg-base-300" : ""}`}
@@ -137,15 +150,15 @@ export function FormatBar({ formats, ...on }: { formats: Formats } & FormatActio
 				<>
 					<button
 						type="button"
-						title="リンク"
-						aria-label="リンク"
+						title={t("リンク", "Link")}
+						aria-label={t("リンク", "Link")}
 						className={tool}
 						onClick={on.onLink}
 					>
 						<Icon path="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2.2-2.2A2.6 2.6 0 0 0 9 3.3l-.9.9M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.3 9A2.6 2.6 0 0 0 7 12.7l.9-.9" />
 					</button>
 					<Dropdown
-						label="リストと引用"
+						label={t("リストと引用", "Lists and quotes")}
 						align="left"
 						content={
 							<>
@@ -170,11 +183,11 @@ export function FormatBar({ formats, ...on }: { formats: Formats } & FormatActio
 						)}
 					</Dropdown>
 					<Dropdown
-						label="挿入"
+						label={t("挿入", "Insert")}
 						align="left"
 						content={
 							<>
-								挿入
+								{t("挿入", "Insert")}
 								<Arrow />
 							</>
 						}
@@ -183,13 +196,13 @@ export function FormatBar({ formats, ...on }: { formats: Formats } & FormatActio
 							<div role="menu" className="p-1">
 								<TablePicker menu={id} onPick={on.onTable} />
 								<Item menu={id} onClick={on.onImage}>
-									画像
+									{t("画像", "Image")}
 								</Item>
 								<Item menu={id} onClick={on.onRule}>
-									区切り線
+									{t("区切り線", "Divider")}
 								</Item>
 								<Item menu={id} onClick={on.onCodeBlock}>
-									コードブロックにする
+									{t("コードブロックにする", "Turn into a code block")}
 								</Item>
 							</div>
 						)}
@@ -200,7 +213,7 @@ export function FormatBar({ formats, ...on }: { formats: Formats } & FormatActio
 	);
 }
 
-/** 表の大きさを、升目で選ぶ。色を付ける範囲は CSS だけで決める */
+/** Picks the table size on a grid. Which cells are highlighted is determined by CSS alone */
 const TablePicker = ({
 	menu,
 	onPick,
@@ -209,12 +222,15 @@ const TablePicker = ({
 	onPick: (columns: number, rows: number) => void;
 }) => (
 	<div className="mb-1 border-b border-base-300 px-3 pt-1 pb-2.5">
-		<p className="mb-1.5">表（列×行）</p>
+		<p className="mb-1.5">{t("表（列×行）", "Table (columns × rows)")}</p>
 		<div className="md-table-picker">
 			{Array.from({ length: ROWS }, (_, row) => (
 				<div key={row}>
 					{Array.from({ length: COLUMNS }, (_unused, column) => {
-						const label = `${column + 1}列${row + 1}行の表`;
+						const label = t(
+							`${column + 1}列${row + 1}行の表`,
+							`Table with ${counted(column + 1, "column")} and ${counted(row + 1, "row")}`,
+						);
 						return (
 							<button
 								key={column}

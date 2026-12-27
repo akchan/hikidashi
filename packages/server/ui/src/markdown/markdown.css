@@ -12,7 +12,7 @@
 	--tint: color-mix(in srgb, var(--ink) 7%, transparent);
 	max-width: 62rem;
 	margin: 0 auto;
-	/* 左右は、コメントのマークを置ける幅にする */
+	/* Leave enough room on both sides for comment marks */
 	padding: 2.5rem 2.25rem 6rem;
 	color: var(--ink);
 }
@@ -26,6 +26,8 @@
 	overflow: visible;
 }
 .md-page .cm-content {
+	/* Let only the table scroll sideways when it is too wide */
+	min-width: 0;
 	min-height: 60vh;
 	padding: 0;
 	caret-color: var(--ink);
@@ -44,7 +46,7 @@
 .md-page .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
 	background: rgb(214 69 38 / 0.2);
 }
-/* 空の行は段落の間隔として見せる */
+/* Show blank lines as paragraph spacing */
 .md-page .cm-line.md-blank:not(.md-code) {
 	line-height: 0.95;
 }
@@ -147,10 +149,10 @@
 	vertical-align: middle;
 }
 .md-page math {
-	/* 数式用の書体でないと、括弧や積分の記号が伸びない */
+	/* Parentheses and integral signs only stretch in a math font */
 	font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", math;
 }
-/* 全体の余白の初期化で消える、行列や場合分けの間隔を戻す */
+/* Restore the spacing in matrices and cases that the global padding reset removes */
 .md-page mtd {
 	padding: 0.5ex 0.4em;
 }
@@ -169,9 +171,30 @@
 	height: auto;
 	vertical-align: middle;
 }
-.md-image-mark {
+.md-image-mark,
+.md-ins img {
 	outline: 2px solid rgb(var(--who));
 	outline-offset: 3px;
+}
+/* An image that a proposal deletes */
+.md-image-del {
+	position: relative;
+}
+.md-image-del img,
+img.md-image-del {
+	opacity: 0.45;
+}
+.md-image-del::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(
+		to top right,
+		transparent calc(50% - 1.5px),
+		rgb(var(--who)) calc(50% - 1px) calc(50% + 1px),
+		transparent calc(50% + 1.5px)
+	);
+	pointer-events: none;
 }
 .md-missing {
 	padding: 0.2em 0.6em;
@@ -204,23 +227,47 @@
 	outline: 2px solid rgb(214 69 38);
 	outline-offset: -1px;
 }
-.md-table-source {
+.md-table-tools {
 	position: absolute;
-	top: -0.6rem;
+	top: -0.75rem;
 	right: 0;
+	display: flex;
+	gap: 0.75rem;
 	opacity: 0;
-	cursor: pointer;
 	color: var(--faint);
 	font-size: 0.75rem;
+	white-space: nowrap;
 }
-.md-table:hover .md-table-source,
-.md-table-source:focus-visible {
+/* The buttons at the top right of the page would cover them */
+.md-table:first-child {
+	padding-top: 2rem;
+}
+.md-table:first-child .md-table-tools {
+	top: 0.65rem;
+}
+.md-table:is(:hover, :focus-within) .md-table-tools {
 	opacity: 1;
 }
+.md-table-tools button {
+	cursor: pointer;
+}
+.md-table-tools button:hover {
+	text-decoration: underline;
+}
+.md-table-tools button:disabled {
+	opacity: 0.45;
+	cursor: default;
+	text-decoration: none;
+}
+.md-comment,
 .md-mark,
 .md-ins {
 	padding-bottom: 0.12em;
 	background: rgb(var(--who) / 0.16);
+}
+/* Only comments have no underline */
+.md-mark,
+.md-ins {
 	text-decoration: underline 2px rgb(var(--who));
 	text-underline-offset: 0.2em;
 }
@@ -255,7 +302,7 @@
 	background: rgb(var(--who) / 0.36);
 }
 
-/* 本文をドラッグで選んでいる間は、ボタンが先の文章を隠さないようにする */
+/* Keep the buttons from covering the text ahead while the user is dragging to select */
 .md-scroller:has(.cm-content:active) .selection-buttons {
 	visibility: hidden;
 }

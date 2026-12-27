@@ -1,9 +1,10 @@
-// 隔離した iframe の中から、Access で保護された画像・CSS を読めるかを試すページ（DESIGN.md 10章）
+// Page for testing whether a sandboxed iframe can load images and CSS protected by Access
+// Tests displaying sandboxed HTML with embedded assets.
 const PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 const CSS = "#probe{color:rgb(1,2,3)}";
 
-// 枠の中で動く。結果は postMessage で親に返す。
+// Runs inside the frame. Returns the results to the parent with postMessage.
 const FRAME_SCRIPT = `
 const id = document.documentElement.dataset.case;
 const result = {};
@@ -121,7 +122,7 @@ function respond(body: BodyInit, type: string, headers: Record<string, string> =
 	return new Response(body, {
 		headers: {
 			"Content-Type": type,
-			// キャッシュが結果に混ざらないようにする
+			// Keep caching from affecting the results
 			"Cache-Control": "no-store",
 			"X-Content-Type-Options": "nosniff",
 			...headers,
@@ -129,12 +130,12 @@ function respond(body: BodyInit, type: string, headers: Record<string, string> =
 	});
 }
 
-/** 認証済みのリクエストだけを渡すこと。該当するパスがなければ undefined を返す。 */
+/** Pass only authenticated requests. Returns undefined if no path matches. */
 export function handleSandbox(url: URL): Response | undefined {
 	const { origin, pathname } = url;
 	switch (pathname) {
 		case "/sandbox": {
-			// srcdoc の枠は親の CSP を引き継ぐので、枠の遷移先だけを制限する
+			// A srcdoc frame inherits its parent's CSP, so restrict only where frames can navigate
 			return respond(pageHtml(origin), "text/html; charset=utf-8", {
 				"Content-Security-Policy": "frame-src 'self'",
 			});

@@ -1,14 +1,16 @@
-// 標準入出力の MCP サーバー。手元のファイルを読み、Worker へ中継する。
+// MCP server over stdio. Reads local files and relays them to the server.
 import { realpath } from "node:fs/promises";
 import { hostname } from "node:os";
+import { fileURLToPath } from "node:url";
 import { actorSchema } from "@hikidashi/core";
-import { createMcpServer, type Backend, type FileTools } from "@hikidashi/core/mcp";
+import { createMcpServer, userEditsMessage, type Backend, type FileTools } from "@hikidashi/core/mcp";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { Api } from "./api.ts";
 import { readImage } from "./collect.ts";
-import { ConflictError, push } from "./push.ts";
+import { explain } from "./errors.ts";
+import { ConflictError, describeImage, push } from "./push.ts";
 
-/** 識別名に使えない文字を除く */
+/** Removes characters that are not allowed in actor names */
 const clean = (name: string): string =>
 	name
 		.toLowerCase()
@@ -16,13 +18,23 @@ const clean = (name: string): string =>
 		.replace(/^-+|-+$/g, "")
 		.slice(0, 64);
 
+async function resolveFolder(folder: string): Promise<string> {
+	return realpath(folder).catch((error: unknown) => {
+		throw explain(error, folder);
+	});
+}
+
 export async function serveMcp(
-	url: string,
+	resolveUrl: () => Promise<string>,
 	actor: string | undefined,
-	folders: string[],
+	explicitFolders: string[] | undefined,
 	note: (line: string) => void,
 ): Promise<void> {
-	const roots = await Promise.all(folders.map((folder) => realpath(folder)));
+	const fixedRoots =
+		explicitFolders && explicitFolders.length > 0
+			? await Promise.all(explicitFolders.map(resolveFolder))
+			: undefined;
+
 	const handle = serveStdio(
 		() => {
 			const name = (): string => {
@@ -30,34 +42,66 @@ export async function serveMcp(
 				const full = `${value || "mcp"}@${hostname()}`;
 				return actorSchema.safeParse(full).success ? full : `mcp@${hostname()}`;
 			};
-			// 接続相手の名前は、初期化が終わってから分かる
-			const api = (): Api => new Api(url, name());
+			// Resolve the server URL on each call so the server can be started and logged in after MCP starts
+			const api = async (): Promise<Api> => new Api(await resolveUrl(), name());
+
+			const allowedRoots = async (): Promise<string[]> => {
+				if (fixedRoots) return fixedRoots;
+				if (server.server.getClientCapabilities()?.roots) {
+					try {
+						const { roots } = await server.server.listRoots();
+						const resolved: string[] = [];
+						for (const entry of roots) {
+							if (!entry.uri.startsWith("file://")) continue;
+							try {
+								resolved.push(await realpath(fileURLToPath(entry.uri)));
+							} catch {}
+						}
+						if (resolved.length > 0) return [...new Set(resolved)];
+					} catch {}
+				}
+				return [await resolveFolder(process.cwd())];
+			};
+
 			const backend: Backend = {
-				list: () => api().documents(),
-				detail: (id) => api().detail(id),
-				version: (id, version) => api().version(id, version),
-				status: (id) => api().status(id),
-				comment: (id, input) => api().comment(id, input),
-				reply: (id, body) => api().reply(id, body),
-				propose: (id, input) => api().propose(id, input),
+				list: async () => (await api()).documents(),
+				detail: async (id) => (await api()).detail(id),
+				version: async (id, version) => (await api()).version(id, version),
+				status: async (id) => (await api()).status(id),
+				comment: async (id, input) => (await api()).comment(id, input),
+				reply: async (id, body) => (await api()).reply(id, body),
+				propose: async (id, input) => (await api()).propose(id, input),
 			};
 			const files: FileTools = {
-				push: async (path, base) => {
+				push: async (path, options) => {
 					const warnings: string[] = [];
-					const result = await push(api(), path, { base, roots }, (w) => warnings.push(w)).catch(
-						(error: unknown) => {
-							if (!(error instanceof ConflictError)) throw error;
-							const { version, path: saved } = error.remote;
+					const notes = (): string =>
+						warnings.length > 0 ? `\nWarnings:\n${warnings.map((w) => `- ${w}`).join("\n")}` : "";
+					const roots = await allowedRoots();
+					const { result } = await push(await api(), path, { ...options, roots }, (w) =>
+						warnings.push(w),
+					).catch((error: unknown) => {
+						if (!(error instanceof ConflictError)) throw explain(error);
+						const { refusal, path: saved, images } = error.remote;
+						const version = refusal.currentVersion;
+						if (refusal.error === "user_edits")
 							throw new Error(
-								`送りませんでした。サーバーに、まだ見ていない版${version}があります。サーバーの本文を ${saved} に保存しました。違いを ${path} に取り込んでから、base_version を${version}にして push_file をもう一度呼んでください`,
+								userEditsMessage(
+									version,
+									{ ...refusal, images: images.map(describeImage) },
+									`${saved}, where the content on the server was saved, into ${path}`,
+									`call push_file again with base_version set to ${version}`,
+								) + notes(),
 							);
-						},
-					);
+						throw new Error(
+							`Not pushed, because the server has version ${version}, which you have not seen. Its content was saved to ${saved}. Merge the differences into ${path}, and then call push_file again with base_version set to ${version}`,
+						);
+					});
 					return { ...result, warnings };
 				},
 				image: async (path) => {
-					const { asset, data } = await readImage(path, roots);
-					const client = api();
+					const { asset, data } = await readImage(path, await allowedRoots());
+					const client = await api();
 					if ((await client.missingBlobs([asset.hash])).length > 0) {
 						await client.putBlob(asset.hash, data);
 					}

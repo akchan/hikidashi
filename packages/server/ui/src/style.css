@@ -1,12 +1,15 @@
 @import "tailwindcss";
+/* The list and the content do not fit next to each other. stored.ts uses the same width */
+@custom-variant narrow (@media (width <= 480px));
 /*! daisyUI | MIT License | Copyright (c) 2020 Pouya Saadeghi */
 @plugin "daisyui" {
 	themes: false;
 }
 
 /*
- * 朱は自分の色。AI には people.ts の色を1人ずつ割り当て、誰が書いたものかを同じ色で示す。
- * 操作のボタンは墨の色にして、書いた人の色と混ざらないようにする。
+ * Vermilion is the user's own color. Each AI is assigned a color from people.ts, so that everything
+ * by the same author appears in the same color. Action buttons use an ink color to keep them
+ * distinct from the author colors.
  */
 @plugin "daisyui/theme" {
 	name: "hikidashi";
@@ -88,5 +91,136 @@
 	:focus-visible {
 		outline: 2px solid var(--color-secondary);
 		outline-offset: 2px;
+	}
+}
+
+/*
+ * Changes between two texts, in the colors that GitHub uses for diffs. Red and green mean removed and
+ * added here, unlike in the content, where the color shows the author
+ */
+.udiff {
+	--removed: rgb(255 129 130 / 0.2);
+	--removed-word: rgb(255 129 130 / 0.5);
+	--added: rgb(74 194 107 / 0.2);
+	--added-word: rgb(74 194 107 / 0.5);
+	--header: rgb(84 174 255 / 0.18);
+	overflow-x: hidden;
+	border: 1px solid var(--color-base-300);
+	border-radius: var(--radius-field);
+	font-family:
+		ui-monospace, SFMono-Regular, Menlo, Consolas, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI",
+		monospace;
+	font-size: 0.75rem;
+	line-height: 1.25rem;
+}
+@media (prefers-color-scheme: dark) {
+	.udiff {
+		--removed: rgb(248 81 73 / 0.15);
+		--removed-word: rgb(248 81 73 / 0.42);
+		--added: rgb(46 160 67 / 0.17);
+		--added-word: rgb(46 160 67 / 0.45);
+		--header: rgb(56 139 253 / 0.15);
+	}
+}
+.udiff-row {
+	display: flex;
+}
+.udiff-removed {
+	background: var(--removed);
+}
+.udiff-added {
+	background: var(--added);
+}
+.udiff-number {
+	box-sizing: content-box;
+	flex: none;
+	width: calc(var(--digits, 1) * 1ch);
+	padding: 0 0.375rem;
+	text-align: right;
+	color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
+}
+.udiff-removed > .udiff-number {
+	background: var(--removed);
+}
+.udiff-added > .udiff-number {
+	background: var(--added);
+}
+.udiff-number::before {
+	content: attr(data-text);
+}
+.udiff-text {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+	min-height: 1.25rem;
+	padding: 0 0.5rem 0 1.375rem;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+.udiff-text::before {
+	position: absolute;
+	left: 0.5rem;
+}
+.udiff-removed > .udiff-text::before {
+	content: "-";
+}
+.udiff-added > .udiff-text::before {
+	content: "+";
+}
+.udiff-text mark {
+	border-radius: 0.1875rem;
+	color: inherit;
+}
+.udiff-removed mark {
+	background: var(--removed-word);
+}
+.udiff-added mark {
+	background: var(--added-word);
+}
+.udiff-code {
+	unicode-bidi: isolate;
+}
+.udiff-code::before {
+	margin-inline: 0.125rem;
+	padding-inline: 0.1875rem;
+	border: 1px solid;
+	border-radius: 0.1875rem;
+	font-size: 0.625rem;
+	content: attr(data-text);
+}
+.udiff-note,
+.udiff-header {
+	color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
+}
+.udiff-header {
+	padding: 0.125rem 0.5rem;
+	background: var(--header);
+}
+
+/* A row that leaves the list on the left. It fades first, and then the rows below move up */
+.leaving {
+	animation: leave 0.45s ease-in-out forwards;
+}
+.leaving > * {
+	min-height: 0;
+	overflow: hidden;
+}
+@keyframes leave {
+	0% {
+		grid-template-rows: 1fr;
+		opacity: 1;
+	}
+	50% {
+		grid-template-rows: 1fr;
+		opacity: 0;
+	}
+	100% {
+		grid-template-rows: 0fr;
+		opacity: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.leaving {
+		animation-duration: 1ms;
 	}
 }

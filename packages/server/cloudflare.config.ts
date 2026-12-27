@@ -10,10 +10,10 @@ export default defineConfig(({ mode }) => ({
 		exports: { Workspace: exports.durableObject({ storage: "sqlite" }) },
 		env: {
 			ASSETS: bindings.assets(),
-			// 空のままなら Worker は全リクエストを拒否する
+			// If left empty, the Worker rejects every request
 			ACCESS_TEAM_DOMAIN: bindings.text(process.env["HIKIDASHI_ACCESS_TEAM_DOMAIN"] ?? ""),
 			ACCESS_AUD: bindings.text(process.env["HIKIDASHI_ACCESS_AUD"] ?? ""),
-			// cf dev のときだけ、localhost からのアクセスをログインなしで通す
+			// Allow access from localhost without logging in, but only under cf dev
 			LOCAL_DEV: bindings.text(mode === "development" ? "1" : ""),
 		},
 	},

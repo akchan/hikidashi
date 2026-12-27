@@ -1,4 +1,4 @@
-// ログイン情報と、最後に見た版の番号を手元に置く
+// Stores credentials and the last seen version numbers locally
 import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -13,12 +13,12 @@ export type Credentials = {
 };
 export type Config = {
 	url?: string;
-	/** サーバーの URL ごとのログイン情報 */
+	/** Credentials for each server URL */
 	credentials?: Record<string, Credentials>;
 };
-/** 手元の hikidashi serve につなぐための情報 */
+/** Information for connecting to the local hikidashi serve */
 export type Local = { token?: string; port?: number };
-/** 「サーバーの URL」→「ファイルの絶対パス」→ 最後に見た版 */
+/** Server URL -> absolute file path -> last seen version */
 export type Seen = Record<string, Record<string, { id: string; version: number }>>;
 
 type StoreName = "config" | "seen" | "local";
@@ -30,7 +30,7 @@ export const configDir = (): string =>
 	process.env["HIKIDASHI_CONFIG_DIR"] ??
 	join(process.env["XDG_CONFIG_HOME"] ?? join(homedir(), ".config"), "hikidashi");
 
-/** hikidashi serve のデータを置くフォルダ */
+/** Folder that holds the data for hikidashi serve */
 export const dataDir = (): string =>
 	process.env["HIKIDASHI_DATA_DIR"] ??
 	join(process.env["XDG_DATA_HOME"] ?? join(homedir(), ".local/share"), "hikidashi");
@@ -47,7 +47,7 @@ export async function readStore<T extends object>(name: StoreName): Promise<Part
 	}
 }
 
-/** 書きかけのファイルを読まれないように、別名で書いてから置き換える */
+/** Writes to a temporary name and then renames it, so that nobody reads a partially written file */
 async function writeStore(name: string, value: object): Promise<void> {
 	const path = join(configDir(), `${name}.json`);
 	const temporary = `${path}.${randomUUID()}`;
@@ -61,7 +61,7 @@ async function writeStore(name: string, value: object): Promise<void> {
 	await rename(temporary, path);
 }
 
-/** 他の hikidashi が同時に書き換えないようにして実行する */
+/** Runs a function while keeping other hikidashi processes from writing */
 export async function withLock<T>(name: StoreName, run: () => Promise<T>): Promise<T> {
 	const lock = join(configDir(), `${name}.lock`);
 	await mkdir(dirname(lock), { recursive: true, mode: 0o700 });
@@ -78,9 +78,9 @@ export async function withLock<T>(name: StoreName, run: () => Promise<T>): Promi
 			(s) => Date.now() - s.mtimeMs,
 			() => 0,
 		);
-		// 途中で終了したプロセスが残したロックは外す
+		// Remove a lock left behind by a process that exited midway
 		if (age > LOCK_STALE) await rm(lock, { recursive: true, force: true });
-		else if (Date.now() > deadline) throw new Error(`他の hikidashi の処理が終わりません（${lock}）`);
+		else if (Date.now() > deadline) throw new Error(`Another hikidashi process is taking too long (${lock})`);
 		else await sleep(100);
 	}
 	try {
@@ -90,7 +90,7 @@ export async function withLock<T>(name: StoreName, run: () => Promise<T>): Promi
 	}
 }
 
-/** ロックを取った状態で呼ぶこと */
+/** Must be called while holding the lock */
 export async function updateStore<T extends object>(
 	name: StoreName,
 	change: (current: Partial<T>) => Partial<T>,
