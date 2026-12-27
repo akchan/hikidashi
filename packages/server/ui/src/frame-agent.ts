@@ -53,6 +53,8 @@ export type ToFrame =
 export type ImageTarget = { image: number } | { hk: number };
 /** A position in an element's text. Proposed insertions do not count, and other elements count as 1 */
 export type Caret = { hk: number; at: number };
+/** Red, green, and blue from 0 to 255 */
+export type Rgb = [number, number, number];
 /** Position relative to the top left corner of the document */
 export type Box = { left: number; top: number; right: number; bottom: number };
 
@@ -63,6 +65,8 @@ export type Box = { left: number; top: number; right: number; bottom: number };
 export type FromFrame =
 	| { type: "hikidashi:ready" }
 	| { type: "hikidashi:loaded" }
+	/** The colors of the page and its text, sent again whenever they change */
+	| { type: "hikidashi:colors"; background: Rgb; ink: Rgb }
 	| { type: "hikidashi:open"; key: string; url: string }
 	/** items lists what is in the selected range, even if it contains no text to comment on */
 	| { type: "hikidashi:selection"; anchor: Anchor | null; box: Box | null; items: string[] }
@@ -375,8 +379,41 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		if (element instanceof HTMLElement || element instanceof SVGElement)
 			element.style.setProperty("--hk-who", colors[color] ?? "");
 	};
+	const sampler = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+	let sentColors = "";
+	const reportColors = (): void => {
+		if (!document.body || !sampler) return;
+		// The browser's own background depends on the color scheme of the document
+		const canvas = document.createElement("div");
+		canvas.dataset["hkUi"] = "";
+		canvas.style.cssText = "display: none; background-color: Canvas";
+		document.documentElement.append(canvas);
+		const base = getComputedStyle(canvas).backgroundColor;
+		canvas.remove();
+		const [root, body] = [document.documentElement, document.body].map((e) => getComputedStyle(e));
+		if (!root || !body) return;
+		// Drawing the colors resolves transparency and every color format of CSS
+		const draw = (color: string): [number, number, number] => {
+			sampler.fillStyle = color;
+			sampler.fillRect(0, 0, 1, 1);
+			const [r = 0, g = 0, b = 0] = sampler.getImageData(0, 0, 1, 1).data;
+			return [r, g, b];
+		};
+		draw(base);
+		let background = draw(root.backgroundColor);
+		// A body that is narrower than the page only covers the page if the page has no background
+		const isPlain = root.backgroundColor === "rgba(0, 0, 0, 0)" && root.backgroundImage === "none";
+		if (isPlain || document.body.getBoundingClientRect().left + scrollX <= 0)
+			background = draw(body.backgroundColor);
+		const ink = draw(body.color);
+		const key = [...background, ...ink].join();
+		if (key === sentColors) return;
+		sentColors = key;
+		post({ type: "hikidashi:colors", background, ink });
+	};
 	const update = (): void => {
 		if (!document.body) return;
+		reportColors();
 		buildIndex();
 		found.clear();
 		beside.clear();
@@ -1611,6 +1648,16 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		}).observe(document.body, { childList: true, characterData: true, subtree: true });
 		// Handles cases where only the height changes, such as when a collapsible section is opened
 		new ResizeObserver(later).observe(document.body);
+		// The document can have its own button that switches between light and dark
+		const themed = new MutationObserver(reportColors);
+		for (const element of [document.documentElement, document.body]) {
+			themed.observe(element, { attributeFilter: ["class", "style", "data-theme"] });
+			element.addEventListener("transitionend", (event) => {
+				if (event.target === element) reportColors();
+			});
+		}
+		matchMedia("(prefers-color-scheme: dark)").addEventListener("change", reportColors);
+		reportColors();
 		post({ type: "hikidashi:loaded" });
 	};
 	if (document.readyState === "loading") addEventListener("DOMContentLoaded", start);

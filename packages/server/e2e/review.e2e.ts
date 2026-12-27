@@ -1293,6 +1293,40 @@ title: 原稿
 		await page.close();
 	});
 
+	test("左の一覧で開いている文書は、本文と同じ背景色と文字色になる", async () => {
+		const markdown = await create("look.md", "# 色の文書\n\n本文。\n");
+		await create(
+			"look.html",
+			`<style>body{background:#123;color:#fed}body.light{background:#fff8e0;color:#321}
+			body.faint{background:#fff;color:#eee}</style><h1>濃い文書</h1>`,
+		);
+		const page = await open(markdown.url);
+		const row = page.locator('a[aria-current="page"]');
+		const shows = (background: string, color: string) =>
+			until(
+				async () =>
+					(await row.evaluate((e) => {
+						const style = getComputedStyle(e);
+						return `${style.backgroundColor} ${style.color}`;
+					})) === `${background} ${color}`,
+				`一覧の色が ${background} と ${color} になること`,
+			);
+		await shows("rgb(247, 246, 233)", "rgb(38, 40, 44)");
+		await page.getByRole("button", { name: "背景の色" }).click();
+		await page.getByRole("button", { name: "背景を黒にする" }).click();
+		await page.keyboard.press("Escape");
+		await shows("rgb(29, 31, 35)", "rgb(226, 227, 230)");
+		await page.getByRole("link", { name: /濃い文書/ }).click();
+		const frame = await frameWith(page, "h1");
+		await shows("rgb(17, 34, 51)", "rgb(255, 238, 221)");
+		await frame.evaluate(() => (document.body.className = "light"));
+		await shows("rgb(255, 248, 224)", "rgb(51, 34, 17)");
+		// Text that would be hard to read in the list gets a readable color
+		await frame.evaluate(() => (document.body.className = "faint"));
+		await shows("rgb(255, 255, 255)", "rgb(38, 40, 44)");
+		await page.close();
+	});
+
 	test("HTML を書き換えている間に新しい版が届いても、書き換えは消えず、新しい版に反映できる", async () => {
 		const { file, id, url } = await create(
 			"f.html",

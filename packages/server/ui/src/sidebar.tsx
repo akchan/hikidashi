@@ -3,6 +3,7 @@ import { z } from "zod";
 import { useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { send, useAction } from "./api.ts";
 import { LOCALE, shortcut, t, titleOf } from "./i18n.ts";
+import { lookStyle, type Look } from "./look.ts";
 import { ErrorNote, Modal, Time } from "./parts.tsx";
 import { ResizeHandle, useWidth } from "./resize.tsx";
 import { navigate, routePath } from "./route.ts";
@@ -17,11 +18,14 @@ const dateOnly = new Intl.DateTimeFormat(LOCALE, {
 export function Sidebar({
 	documents,
 	current,
+	look,
 	failed,
 	onRemoved,
 }: {
 	documents: DocumentSummary[];
 	current: string | undefined;
+	/** The colors of the current document, once they are known */
+	look: Look | undefined;
 	/** Documents with edits that could not be saved */
 	failed: ReadonlySet<string>;
 	/** Called after a document is deleted, to drop its unsaved edits */
@@ -133,11 +137,13 @@ export function Sidebar({
 													<DocumentTab
 														document={document}
 														active={document.id === current}
+														look={document.id === current ? look : undefined}
 														failed={failed.has(document.id)}
 													/>
 													<DocumentMenu
 														document={document}
 														active={document.id === current}
+														look={document.id === current ? look : undefined}
 														failed={failed.has(document.id)}
 														onRemoved={onRemoved}
 													/>
@@ -209,10 +215,12 @@ const toggleLabel = (open: boolean): string =>
 function DocumentTab({
 	document: d,
 	active,
+	look,
 	failed,
 }: {
 	document: DocumentSummary;
 	active: boolean;
+	look: Look | undefined;
 	failed: boolean;
 }) {
 	const path = routePath(d.id);
@@ -228,9 +236,11 @@ function DocumentTab({
 			title={`${titleOf(d)}\n${d.sourcePath}`}
 			onClick={open}
 			aria-current={active ? "page" : undefined}
-			className={`ml-2 block rounded-l-box py-2 pr-9 pl-2 focus-visible:-outline-offset-2 ${
-				active ? "bg-base-100" : "hover:bg-base-300/50"
+			// The border keeps the row visible if the document has the same color as the list
+			className={`ml-2 block rounded-l-box border border-r-0 py-2 pr-9 pl-2 text-base-content focus-visible:-outline-offset-2 ${
+				active ? "border-base-300 bg-base-100" : "border-transparent hover:bg-base-300/50"
 			}`}
+			style={look && lookStyle(look)}
 		>
 			<span className="flex items-baseline gap-1.5">
 				<span
@@ -270,11 +280,13 @@ function Expiry({ document }: { document: DocumentSummary }) {
 function DocumentMenu({
 	document: d,
 	active,
+	look,
 	failed,
 	onRemoved,
 }: {
 	document: DocumentSummary;
 	active: boolean;
+	look: Look | undefined;
 	/** Whether there are edits that could not be saved, which would be lost */
 	failed: boolean;
 	onRemoved: (id: string) => void;
@@ -300,6 +312,7 @@ function DocumentMenu({
 				popoverTarget={menuId}
 				aria-label={t(`${titleOf(d)}の操作`, `Actions for ${titleOf(d)}`)}
 				className="absolute top-1.5 right-1.5 grid size-7 cursor-pointer place-items-center rounded-field text-base-content/60 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-base-300 hover:text-base-content has-[+:popover-open]:opacity-100"
+				style={look && lookStyle(look)}
 				onClick={(event) => {
 					archive.reset();
 					// The menu is shown in the top layer so that the scrolling list does not clip it, so

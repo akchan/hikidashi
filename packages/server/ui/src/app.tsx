@@ -4,6 +4,7 @@ import { documentsQuery, useServerEvents } from "./api.ts";
 import { offerBoldKey } from "./bold-key.ts";
 import { DocumentView, type Dirty } from "./document-view.tsx";
 import { t } from "./i18n.ts";
+import type { Look } from "./look.ts";
 import { useRoute } from "./route.ts";
 import { Sidebar } from "./sidebar.tsx";
 import { toggleSidebar } from "./stored.ts";
@@ -25,6 +26,12 @@ export function App() {
 		});
 	}, []);
 	const forget = useCallback((id: string): void => markDirty(id, undefined), [markDirty]);
+	/** Kept for every document opened so far, so that reopening one shows its colors at once */
+	const [looks, setLooks] = useState<ReadonlyMap<string, Look>>(new Map());
+	const keepLook = useCallback(
+		(id: string, look: Look): void => setLooks((old) => new Map(old).set(id, look)),
+		[],
+	);
 	const failed = new Set([...dirty].flatMap(([id, state]) => (state === "failed" ? [id] : [])));
 	useEffect(() => {
 		const isMac = navigator.platform.startsWith("Mac");
@@ -44,7 +51,13 @@ export function App() {
 	const open = [...new Set([...dirty.keys(), ...(route.id && isLatest ? [route.id] : [])])];
 	return (
 		<div className="group/app flex h-dvh overflow-hidden bg-base-100 text-base-content">
-			<Sidebar documents={documents} current={route.id} failed={failed} onRemoved={forget} />
+			<Sidebar
+				documents={documents}
+				current={route.id}
+				look={route.id === undefined ? undefined : looks.get(route.id)}
+				failed={failed}
+				onRemoved={forget}
+			/>
 			{open.map((id) => (
 				<OpenDocument
 					key={id}
@@ -52,6 +65,7 @@ export function App() {
 					visible={id === route.id && isLatest}
 					isOffline={isOffline}
 					onDirty={markDirty}
+					onLook={keepLook}
 				/>
 			))}
 			{route.id && !isLatest && (
@@ -62,6 +76,7 @@ export function App() {
 					visible
 					isOffline={isOffline}
 					onDirty={ignore}
+					onLook={keepLook}
 				/>
 			)}
 			{!route.id && (
@@ -86,11 +101,13 @@ function OpenDocument({
 	visible,
 	isOffline,
 	onDirty,
+	onLook,
 }: {
 	id: string;
 	visible: boolean;
 	isOffline: boolean;
 	onDirty: (id: string, dirty: Dirty | undefined) => void;
+	onLook: (id: string, look: Look) => void;
 }) {
 	const report = useCallback((dirty: Dirty | undefined) => onDirty(id, dirty), [id, onDirty]);
 	return (
@@ -100,6 +117,7 @@ function OpenDocument({
 			visible={visible}
 			isOffline={isOffline}
 			onDirty={report}
+			onLook={onLook}
 		/>
 	);
 }

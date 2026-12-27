@@ -40,6 +40,7 @@ import type { Box, Caret, FrameItem, FrameMode, ImageTarget } from "./frame-agen
 import { CommentButton, CommentPanel, type Listed } from "./comment-panel.tsx";
 import { History } from "./history.tsx";
 import { count, elementName, t, titleOf } from "./i18n.ts";
+import { paperLook, type Look } from "./look.ts";
 import type { MarkdownHandle, MarkdownItem } from "./markdown/editor.tsx";
 import { Notes, type Note, type NoteContext, type SelectedRange } from "./notes.tsx";
 import { ErrorNote, Modal } from "./parts.tsx";
@@ -69,6 +70,8 @@ type Props = {
 	visible: boolean;
 	isOffline: boolean;
 	onDirty: (dirty: Dirty | undefined) => void;
+	/** Called with the colors of the document while it is visible */
+	onLook: (id: string, look: Look) => void;
 };
 /** Edits are saved automatically, so they stay unsaved only for a moment, or if saving fails */
 export type Dirty = "unsaved" | "failed";
@@ -151,6 +154,7 @@ function Review({
 	visible,
 	isOffline,
 	onDirty,
+	onLook,
 	problem,
 }: Props & {
 	detail: DocumentDetail;
@@ -174,6 +178,11 @@ function Review({
 	const setFolded = (value: boolean): void => storeFolded(String(value));
 	const mode: FrameMode = picking ? "pick" : work === "view" ? "read" : "edit";
 	const [paper, setPaper] = usePaper();
+	const [frameLook, setFrameLook] = useState<Look>();
+	const look = useMemo(() => (isHtml ? frameLook : paperLook(paper)), [isHtml, frameLook, paper]);
+	useEffect(() => {
+		if (visible && look) onLook(id, look);
+	}, [visible, look, id, onLook]);
 	const [active, setActive] = useState<string>();
 	const [placement, setPlacement] = useState<Placement>({ boxes: {}, contentRight: 0 });
 	const [showHistory, setShowHistory] = useState(false);
@@ -1089,6 +1098,7 @@ function Review({
 		onComment: startComment,
 		onBatch: openBatch,
 		onLocated: locate,
+		onColors: setFrameLook,
 		onSelect: select,
 		onScroll: (y) => {
 			scroll.current = y;

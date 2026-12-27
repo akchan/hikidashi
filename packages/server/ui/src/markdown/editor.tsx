@@ -39,6 +39,7 @@ import {
 import { BOLD_KEY } from "../bold-key.ts";
 import type { ImageFile } from "../drafts.ts";
 import type { Box } from "../frame-agent.ts";
+import { isDark } from "../look.ts";
 import {
 	BatchButton,
 	LinkDialog,
@@ -858,9 +859,3 @@ const titleAt = (state: EditorState): number =>
 
 const textOf = (source: string) =>
 	EditorState.create({ doc: source, extensions: EditorState.lineSeparator.of("\n") }).doc;
-
-/** Chooses the text color to suit the brightness of the background */
-function isDark(color: string): boolean {
-	const [r = 0, g = 0, b = 0] = [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16));
-	return r * 0.299 + g * 0.587 + b * 0.114 < 140;
-}

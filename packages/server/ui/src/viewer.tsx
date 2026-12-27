@@ -20,6 +20,7 @@ import type {
 	ToFrame,
 } from "./frame-agent.ts";
 import { t } from "./i18n.ts";
+import type { Look } from "./look.ts";
 import { Modal } from "./parts.tsx";
 import { lastLine, usePopup } from "./popup.ts";
 import { withFrameAgent } from "./render.ts";
@@ -28,6 +29,8 @@ import { toggleSidebar } from "./stored.ts";
 const index = z.number().int().nonnegative();
 const text = z.string().max(200_000);
 const targetSchema = z.union([z.object({ image: index }), z.object({ hk: index })]);
+const channel = z.number().int().min(0).max(255);
+const rgbSchema = z.tuple([channel, channel, channel]);
 const boxSchema = z.object({
 	left: z.number(),
 	top: z.number(),
@@ -40,6 +43,7 @@ const boxSchema = z.object({
 const messageSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("hikidashi:ready") }),
 	z.object({ type: z.literal("hikidashi:loaded") }),
+	z.object({ type: z.literal("hikidashi:colors"), background: rgbSchema, ink: rgbSchema }),
 	z.object({ type: z.literal("hikidashi:open"), key: z.string(), url: z.string() }),
 	z.object({
 		type: z.literal("hikidashi:selection"),
@@ -115,6 +119,7 @@ export type FrameEvents = {
 	/** Shows the proposals in the selected range together */
 	onBatch: (ids: string[], box: Box) => void;
 	onLocated: (placement: Placement) => void;
+	onColors: (look: Look) => void;
 	onSelect: (id: string | undefined) => void;
 	onScroll: (y: number) => void;
 	onEdit: (edit: Extract<FromFrame, { type: "hikidashi:edit" }>) => void;
@@ -243,6 +248,9 @@ export function Frame({
 					setLoaded(true);
 					isLoaded.current = true;
 					post({ type: "hikidashi:scroll", y });
+					break;
+				case "hikidashi:colors":
+					on.onColors({ background: message.background, ink: message.ink });
 					break;
 				case "hikidashi:open":
 					if (message.key === saveKey) setLink(linkOf(message.url));
