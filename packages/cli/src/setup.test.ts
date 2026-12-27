@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { detectTargets, editCodexToml, editJsonMcp, runSetup } from "./setup.ts";
+import { detectTargets, editCodexToml, editJsonMcp, runSetup, skillForNpx } from "./setup.ts";
 
 let root = "";
 before(async () => {
@@ -162,6 +162,71 @@ test("runSetup configures all 4 targets locally, supports dry-run, remote, and u
 	assert.equal(await exists(join(home, ".agents", "skills", "hikidashi", "SKILL.md")), false);
 	assert.equal(await exists(join(home, ".claude", "skills", "hikidashi", "SKILL.md")), false);
 	assert.equal(await exists(join(home, ".gemini", "config", "skills", "hikidashi", "SKILL.md")), false);
+});
+
+test("runSetup registers npx instead of its temporary cache folder", async () => {
+	const home = join(root, "npx-home");
+	const { name, version } = JSON.parse(
+		await readFile(join(import.meta.dirname, "../package.json"), "utf8"),
+	) as { name: string; version: string };
+	const spec = `${name}@${version}`;
+	const base = {
+		targets: ["codex", "claude-code"] as Array<"codex" | "claude-code">,
+		homeDir: home,
+		nodePath: "/opt/node/bin/node",
+		cliPath: `/home/me/.npm/_npx/0123abcd/node_modules/${name}/dist/main.js`,
+		npmCliPath: "/opt/node/lib/node_modules/npm/bin/npm-cli.js",
+	};
+	await runSetup({ ...base, platform: "darwin" });
+
+	const claude = await readFile(join(home, ".claude.json"), "utf8");
+	assert.deepEqual((JSON.parse(claude) as { mcpServers: unknown }).mcpServers, {
+		hikidashi: {
+			type: "stdio",
+			command: "/opt/node/bin/node",
+			args: ["/opt/node/lib/node_modules/npm/bin/npx-cli.js", "--yes", spec, "mcp"],
+			env: { PATH: "/opt/node/bin:/usr/local/bin:/usr/bin:/bin" },
+		},
+	});
+	const codex = await readFile(join(home, ".codex", "config.toml"), "utf8");
+	assert.match(codex, /^env = \{ PATH = "\/opt\/node\/bin:\/usr\/local\/bin:\/usr\/bin:\/bin" \}$/m);
+	assert.doesNotMatch(claude + codex, /_npx/);
+
+	const skill = await readFile(join(home, ".claude", "skills", "hikidashi", "SKILL.md"), "utf8");
+	assert.ok(skill.includes(`npx --yes ${spec} serve\n`));
+
+	const again = await runSetup({ ...base, platform: "darwin" });
+	assert.equal(
+		again.actions.every((a) => a.status === "unchanged"),
+		true,
+	);
+	await runSetup({ ...base, platform: "win32" });
+	assert.doesNotMatch(await readFile(join(home, ".claude.json"), "utf8"), /PATH/);
+});
+
+test("skillForNpx rewrites commands and leaves prose alone", () => {
+	assert.equal(
+		skillForNpx("Run `hikidashi push <file>` when a hikidashi server is up", "pkg@1.0.0"),
+		"Run `npx --yes pkg@1.0.0 push <file>` when a hikidashi server is up",
+	);
+});
+
+test("runSetup creates config files with 0600 and preserves existing 0600 permissions", async () => {
+	const home = join(root, "home-perms");
+	const claudeConfig = join(home, ".claude.json");
+	await mkdir(join(home, ".codex"), { recursive: true });
+	await writeFile(claudeConfig, JSON.stringify({ apiKey: "secret" }), { mode: 0o600 });
+	await chmod(claudeConfig, 0o600);
+
+	await runSetup({
+		targets: ["codex", "claude-code"],
+		homeDir: home,
+		nodePath: "/usr/local/bin/node",
+		cliPath: "/opt/hikidashi/main.ts",
+	});
+
+	assert.equal((await stat(claudeConfig)).mode & 0o777, 0o600);
+	assert.equal((await stat(join(home, ".codex", "config.toml"))).mode & 0o777, 0o600);
 });
 
 test("hikidashi mcp starts before login and picks up server config dynamically", async () => {

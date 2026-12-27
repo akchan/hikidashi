@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { RETENTION_DAYS } from "@hikidashi/core";
@@ -52,6 +52,7 @@ export class LocalStore {
 
 	constructor(folder: string) {
 		mkdirSync(folder, { recursive: true, mode: 0o700 });
+		chmodSync(folder, 0o700);
 		this.#db = new DatabaseSync(join(folder, "documents.db"));
 		try {
 			// If two servers used the same data, changes made in one would not reach the other's UI, so

@@ -1,8 +1,8 @@
 // Configures MCP servers and installs the shared hikidashi skill for supported AI clients
 import { randomUUID } from "node:crypto";
-import { access, mkdir, open, readFile, realpath, rename, rm } from "node:fs/promises";
+import { access, mkdir, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { explain } from "./errors.ts";
 import { normalizeUrl } from "./oauth.ts";
 
@@ -20,6 +20,8 @@ export type SetupOptions = {
 	platform?: NodeJS.Platform;
 	nodePath?: string;
 	cliPath?: string;
+	/** Path of npm's own CLI, which npx passes on through npm_execpath */
+	npmCliPath?: string;
 	pathEnv?: string;
 };
 
@@ -39,7 +41,42 @@ export type SetupResult = {
 };
 
 const SKILL_SOURCE = join(import.meta.dirname, "../skills/hikidashi/SKILL.md");
-const DEFAULT_CLI_PATH = join(import.meta.dirname, "main.ts");
+// main.ts in the repository, main.js in the npm package
+const DEFAULT_CLI_PATH = join(import.meta.dirname, `main${extname(import.meta.filename)}`);
+const PACKAGE_JSON = join(import.meta.dirname, "../package.json");
+
+type Launch = { command: string; args: string[]; env?: Record<string, string> };
+
+/** npx keeps packages in <npm cache>/_npx/<hash>, which can be deleted at any time */
+const isNpxPath = (path: string): boolean => /[\\/]_npx[\\/]/.test(path);
+
+/**
+ * Returns how to start the CLI from npx. Runs npm's script with node directly, because GUI apps do
+ * not inherit the shell PATH and Windows cannot spawn npx.cmd without a shell
+ */
+function npxLaunch(
+	spec: string,
+	nodePath: string,
+	npmCliPath: string | undefined,
+	platform: NodeJS.Platform,
+): Launch {
+	const args = ["--yes", spec];
+	const launch = npmCliPath
+		? { command: nodePath, args: [join(dirname(npmCliPath), "npx-cli.js"), ...args] }
+		: { command: "npx", args };
+	if (platform === "win32") return launch;
+	// The package's bin starts through "#!/usr/bin/env node", so node has to be on PATH
+	const folders = [...new Set([dirname(nodePath), "/usr/local/bin", "/usr/bin", "/bin"])];
+	return { ...launch, env: { PATH: folders.join(":") } };
+}
+
+/** Rewrites the hikidashi commands in the skill for users who have no hikidashi command on PATH */
+export function skillForNpx(content: string, spec: string): string {
+	return content.replace(
+		/\bhikidashi (?=(?:list|login|mcp|pull|push|serve|setup)\b)/g,
+		`npx --yes ${spec} `,
+	);
+}
 
 export function parseTarget(value: string): SetupTarget | undefined {
 	const normalized = value.trim().toLowerCase();
@@ -151,7 +188,7 @@ const ANY_TOML_HEADER = /^\s*\[/;
 /** Updates or removes [mcp_servers.hikidashi] in Codex config.toml while keeping other sections */
 export function editCodexToml(
 	source: string,
-	entry: { command: string; args: string[] } | { url: string } | null,
+	entry: Launch | { url: string } | null,
 ): { next: string; changed: boolean } {
 	const lines = source === "" ? [] : source.replace(/\r\n/g, "\n").split("\n");
 	// Strip a single trailing empty line produced by splitting a newline-terminated string
@@ -180,6 +217,10 @@ export function editCodexToml(
 		} else {
 			kept.push(`command = ${JSON.stringify(entry.command)}`);
 			kept.push(`args = [${entry.args.map((a) => JSON.stringify(a)).join(", ")}]`);
+			if (entry.env) {
+				const pairs = Object.entries(entry.env).map(([k, v]) => `${k} = ${JSON.stringify(v)}`);
+				kept.push(`env = { ${pairs.join(", ")} }`);
+			}
 		}
 	}
 
@@ -188,11 +229,17 @@ export function editCodexToml(
 	return { next, changed: next !== normalizedSource };
 }
 
-async function writeAtomic(path: string, content: string): Promise<void> {
+async function writeAtomic(path: string, content: string, defaultMode = 0o600): Promise<void> {
 	await mkdir(dirname(path), { recursive: true });
+	const existing = await stat(path).catch((error: unknown) => {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+		throw error;
+	});
+	const mode = existing ? existing.mode & 0o777 : defaultMode;
 	const temporary = `${path}.${randomUUID()}.tmp`;
-	const file = await open(temporary, "wx");
+	const file = await open(temporary, "wx", mode);
 	try {
+		await file.chmod(mode);
 		await file.writeFile(content, "utf8");
 		await file.sync();
 	} finally {
@@ -232,7 +279,7 @@ async function installSkill(
 	if (existing === content) {
 		return { target, kind: "skill", status: "unchanged", path: skillPath, detail: "Skill already up to date" };
 	}
-	if (!options.dryRun) await writeAtomic(skillPath, content);
+	if (!options.dryRun) await writeAtomic(skillPath, content, 0o644);
 	return { target, kind: "skill", status: "updated", path: skillPath, detail: "Installed hikidashi skill" };
 }
 
@@ -261,14 +308,23 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
 				)
 			: undefined;
 
-	const skillContent = await readFile(SKILL_SOURCE, "utf8");
+	const { name, version } = JSON.parse(await readFile(PACKAGE_JSON, "utf8")) as {
+		name: string;
+		version: string;
+	};
+	const spec = `${name}@${version}`;
+	const isNpx = isNpxPath(cliPath);
+	const launch: Launch = isNpx
+		? npxLaunch(spec, nodePath, options.npmCliPath ?? process.env["npm_execpath"], platform)
+		: { command: nodePath, args: [cliPath] };
+	const skillSource = await readFile(SKILL_SOURCE, "utf8");
+	const skillContent = isNpx ? skillForNpx(skillSource, spec) : skillSource;
 	const actions: SetupAction[] = [];
 
-	const localArgs = (roots?: string[]): string[] => [
-		cliPath,
-		"mcp",
-		...(roots ?? []).flatMap((folder) => ["--root", folder]),
-	];
+	const localEntry = (roots?: string[]): Launch => ({
+		...launch,
+		args: [...launch.args, "mcp", ...(roots ?? []).flatMap((folder) => ["--root", folder])],
+	});
 
 	for (const target of targets) {
 		if (target === "codex") {
@@ -278,7 +334,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
 				? null
 				: remote
 					? { url: remote }
-					: { command: nodePath, args: localArgs(explicitRoots) };
+					: localEntry(explicitRoots);
 			const { next, changed } = editCodexToml(existing, entry);
 			if (changed && !dryRun) await writeAtomic(configPath, next);
 			actions.push({
@@ -316,7 +372,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
 				? null
 				: remote
 					? { type: "http", url: remote }
-					: { type: "stdio", command: nodePath, args: localArgs(explicitRoots) };
+					: { type: "stdio", ...localEntry(explicitRoots) };
 			const { next, changed } = editJsonMcp(existing, entry, configPath);
 			if (changed && !dryRun) await writeAtomic(configPath, next);
 			actions.push({
@@ -356,7 +412,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
 				const docs = join(home, "Documents");
 				desktopRoots = [await exists(docs) ? docs : home];
 			}
-			const entry = uninstall ? null : { command: nodePath, args: localArgs(desktopRoots) };
+			const entry = uninstall ? null : localEntry(desktopRoots);
 			const { next, changed } = editJsonMcp(existing, entry, configPath);
 			if (changed && !dryRun) await writeAtomic(configPath, next);
 			actions.push({
@@ -386,7 +442,7 @@ export async function runSetup(options: SetupOptions = {}): Promise<SetupResult>
 				? null
 				: remote
 					? { url: remote }
-					: { command: nodePath, args: localArgs(explicitRoots) };
+					: localEntry(explicitRoots);
 			const { next, changed } = editJsonMcp(existing, entry, configPath);
 			if (changed && !dryRun) await writeAtomic(configPath, next);
 			actions.push({
