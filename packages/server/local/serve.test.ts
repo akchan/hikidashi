@@ -106,9 +106,13 @@ test("Cookie はブラウザ、トークンは CLI とみなし、どちらも�
 		assert.equal(await status(me, { Cookie: `${Cookie}x` }), 401);
 		assert.equal(await status(me, { ...CLI, Authorization: "Bearer x" }), 401);
 		assert.equal(await status(me, { Cookie, ...CLI, Authorization: "Bearer x" }), 401);
-		assert.equal(await status(`${server.url}/mcp`, { Cookie }, "POST"), 400);
+		assert.equal(await status(`${server.url}/mcp`, { Cookie, Origin: server.url }, "POST"), 400);
 		assert.equal(await status(`${server.url}/api/documents`, CLI, "POST"), 403);
-		assert.equal(await status(`${server.url}/api/documents`, { Cookie }, "POST"), 201);
+		assert.equal(await status(`${server.url}/api/documents`, { Cookie }, "POST"), 403);
+		assert.equal(
+			await status(`${server.url}/api/documents`, { Cookie, Origin: server.url }, "POST"),
+			201,
+		);
 	}));
 
 test("ログイン用の URL は1回だけ使え、10分で切れ、新しく出すと前のものは使えない", () =>
@@ -239,6 +243,7 @@ test("画面のファイルだけを返し、ログインしていなければ�
 
 test("文書は再起動しても残り、同じデータで2つは動かせない", async () => {
 	let id = "";
+	await mkdir(join(root, "data"), { recursive: true, mode: 0o755 });
 	await using("data", {}, async (server) => {
 		id = await push(server);
 		await assert.rejects(start("data"), /already running/);

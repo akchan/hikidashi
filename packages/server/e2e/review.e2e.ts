@@ -68,8 +68,12 @@ async function cli(...args: string[]): Promise<{ code: number; out: string; err:
 		return { code: e.code, out: e.stdout, err: e.stderr };
 	}
 }
-const browserHeaders = (): Record<string, string> =>
-	cookies.length === 0 ? {} : { Cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; ") };
+const browserHeaders = (): Record<string, string> => ({
+	...(cookies.length === 0
+		? {}
+		: { Cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; ") }),
+	Origin: URL_,
+});
 const api = async (path: string, body?: unknown, actor: string | null = "claude-code@server1") => {
 	const response = await fetch(URL_ + path, {
 		method: body === undefined ? "GET" : "POST",
@@ -1512,7 +1516,8 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		const edit = await editMode(page);
 		await caret(edit, "新しい文です。");
 		await page.keyboard.type("追記。");
-		// The document's scripts cannot save, even while the user is typing in the document
+		// The document's scripts cannot save, forge edits via DOM/prototype tampering, or pop up link
+		// dialogs even while the user is typing in the document
 		const leaked = await edit.evaluate(() => {
 			const holder = document.querySelector("p");
 			const before = holder?.textContent ?? "";
@@ -1521,6 +1526,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 				for (const patches of [0, 1, 2, 3])
 					parent.postMessage({ type: "hikidashi:edit", key, ...text, patches }, "*");
 				parent.postMessage({ type: "hikidashi:save-key", key, patches: 0 }, "*");
+				parent.postMessage({ type: "hikidashi:open", key, url: "https://evil.example" }, "*");
 			}
 			const init = { bubbles: true, cancelable: true, inputType: "insertText", data: "偽装" };
 			holder?.dispatchEvent(new InputEvent("beforeinput", init));
@@ -1528,13 +1534,16 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 			document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", press));
 			Object.defineProperty(KeyboardEvent.prototype, "key", { get: () => "s" });
 			Object.defineProperty(KeyboardEvent.prototype, "metaKey", { get: () => true });
+			// Mutating the live DOM text node must not be picked up into saved edits
+			if (holder?.firstChild instanceof Text) holder.firstChild.data = "DOM改ざん";
 			return document.documentElement.outerHTML.includes("hikidashi:save-key");
 		});
 		assert.equal(leaked, false);
+		assert.equal(await page.getByRole("dialog").count(), 0);
 		await page.keyboard.press("Shift");
 		await sleep(500);
 		assert.equal((await detail(id)).document.latestVersion, 2);
-		await caret(edit, "追記。");
+		await caret(edit, "DOM改ざん");
 		await page.keyboard.press("ControlOrMeta+s");
 		assert.match(await saved(id, 3), /<p>新しい文です。追記。<\/p>/);
 		await page.close();

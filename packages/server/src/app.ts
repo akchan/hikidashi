@@ -14,8 +14,7 @@ import {
 } from "@hikidashi/core";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { zValidator } from "@hono/zod-validator";
-import { Hono, type Context } from "hono";
-import { bodyLimit } from "hono/body-limit";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { createMiddleware } from "hono/factory";
 import { z } from "zod";
 import { NEEDS_ACTOR, type AuthResult } from "./auth.ts";
@@ -42,6 +41,8 @@ export type Platform = {
 	connect(request: Request): Response | Promise<Response>;
 	/** Whether this is the development server. Relaxes the restrictions on the UI */
 	isDev: boolean;
+	/** Disables loading scripts, styles, and fonts from external CDNs inside HTML documents */
+	noCdn?: boolean;
 };
 type AppEnv = {
 	Bindings: object;
@@ -62,6 +63,51 @@ const PAGE_CSP_DEV = "frame-src 'self'; frame-ancestors 'none'";
 
 /** Body of an error response. The UI shows its own message for the code */
 const failure = (code: ErrorCode, error: string) => ({ error, code });
+/** Default request body size limit for JSON API endpoints other than push and blob uploads */
+const DEFAULT_BODY_LIMIT = 2 * 1024 * 1024;
+const bodyTooLarge = failure("too_large", "The request body is too large");
+
+/**
+ * Enforces a maximum request body size without calling `new Request(c.req.raw, ...)`, which fails
+ * under @hono/node-server when overrideGlobalObjects is false and Content-Length is absent.
+ */
+function limitBody(maxSize: number, onError: (c: Context) => Response): MiddlewareHandler<AppEnv> {
+	return async (c, next) => {
+		const raw = c.req.raw;
+		if (!raw.body) return next();
+		const hasTransferEncoding = raw.headers.has("transfer-encoding");
+		const contentLength = raw.headers.get("content-length");
+		if (contentLength !== null && !hasTransferEncoding) {
+			const parsed = Number.parseInt(contentLength, 10);
+			return parsed > maxSize ? onError(c) : next();
+		}
+		let size = 0;
+		const chunks: Uint8Array[] = [];
+		const reader = raw.body.getReader();
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			size += value.byteLength;
+			if (size > maxSize) {
+				await reader.cancel().catch(() => undefined);
+				return onError(c);
+			}
+			chunks.push(value);
+		}
+		const body = new Uint8Array(size);
+		let offset = 0;
+		for (const chunk of chunks) {
+			body.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		c.req.raw = new Request(raw.url, {
+			method: raw.method,
+			headers: raw.headers,
+			body: size > 0 ? body : null,
+		});
+		return next();
+	};
+}
 const tooLarge = failure("too_large", "The data exceeds the limit of 7.5 MB");
 const noDocument = failure("no_document", "The document was not found");
 
@@ -108,12 +154,30 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 		c.set("workspace", platform.workspace);
 		// Prevent other sites and sandboxed frames from acting through a logged-in browser
 		const origin = c.req.header("Origin");
+		const fetchSite = c.req.header("Sec-Fetch-Site");
 		const isWrite =
-			!["GET", "HEAD"].includes(c.req.method) || c.req.header("Upgrade") === "websocket";
-		if (isWrite && origin !== undefined && origin !== new URL(c.req.url).origin) {
+			!["GET", "HEAD"].includes(c.req.method) ||
+			c.req.header("Upgrade")?.toLowerCase() === "websocket";
+		const expectedOrigin = new URL(c.req.url).origin;
+		if (
+			isWrite &&
+			((origin !== undefined && origin !== expectedOrigin) ||
+				(fetchSite !== undefined && fetchSite !== "same-origin") ||
+				(auth.me.kind === "browser" && origin === undefined && fetchSite !== "same-origin"))
+		) {
 			return c.json(failure("other_site", "Requests from other sites are not accepted"), 403);
 		}
 		return next();
+	});
+
+	const defaultLimit = limitBody(DEFAULT_BODY_LIMIT, (c) => c.json(bodyTooLarge, 413));
+	app.use("/api/*", async (c, next) => {
+		if (!["POST", "PUT"].includes(c.req.method)) return next();
+		const isLargeUpload =
+			(c.req.method === "POST" && c.req.path === "/api/push") ||
+			(c.req.method === "PUT" && /^\/api\/blobs\/[^/]+$/.test(c.req.path));
+		if (isLargeUpload) return next();
+		return defaultLimit(c, next);
 	});
 
 	app.get("/api/me", (c) => c.json(c.get("me")));
@@ -245,7 +309,7 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 
 	app.post(
 		"/api/push",
-		bodyLimit({ maxSize: MAX_ITEM_BYTES * 2, onError: (c) => c.json(tooLarge, 413) }),
+		limitBody(MAX_ITEM_BYTES * 2, (c) => c.json(tooLarge, 413)),
 		zValidator("json", pushRequestSchema, onInvalid),
 		async (c) => {
 			const request = c.req.valid("json");
@@ -276,7 +340,7 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 
 	app.put(
 		"/api/blobs/:hash",
-		bodyLimit({ maxSize: MAX_ITEM_BYTES, onError: (c) => c.json(tooLarge, 413) }),
+		limitBody(MAX_ITEM_BYTES, (c) => c.json(tooLarge, 413)),
 		zValidator("param", z.object({ hash: hashSchema }), onInvalid),
 		async (c) => {
 			const { hash } = c.req.valid("param");
@@ -334,7 +398,7 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 
 	app.all("/api/*", (c) => c.json({ error: "There is no such API" }, 404));
 
-	app.get("/frame", () => frameResponse());
+	app.get("/frame", (c) => frameResponse({ noCdn: c.get("platform").noCdn }));
 
 	app.all("*", async (c) => {
 		const response = await c.get("platform").assets(c.req.raw);

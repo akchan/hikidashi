@@ -26,8 +26,18 @@ const app = createApp(() => ({
 	isDev: false,
 }));
 
-export const request = async (path: string, init: RequestInit = {}): Promise<Response> =>
-	app.request(`http://localhost${path}`, init, {});
+export const request = async (path: string, init: RequestInit = {}): Promise<Response> => {
+	const headers = new Headers(init.headers);
+	const method = (init.method ?? "GET").toUpperCase();
+	if (
+		!["GET", "HEAD"].includes(method) &&
+		!headers.has("X-Hikidashi-Actor") &&
+		!headers.has("Origin")
+	) {
+		headers.set("Origin", "http://localhost");
+	}
+	return app.request(`http://localhost${path}`, { ...init, headers }, {});
+};
 
 export const sql = async (query: string, ...bindings: Array<string | number>): Promise<void> => {
 	storage.sql.exec(query, ...bindings);

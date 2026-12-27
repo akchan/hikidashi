@@ -15,20 +15,29 @@ const CDN = [
 	"https://esm.sh",
 ].join(" ");
 
-const FRAME_CSP = [
-	"sandbox allow-scripts",
-	"default-src 'none'",
-	`script-src 'unsafe-inline' 'unsafe-eval' data: blob: ${CDN}`,
-	`style-src 'unsafe-inline' data: https://fonts.googleapis.com ${CDN}`,
-	`font-src data: https://fonts.gstatic.com ${CDN}`,
-	"img-src data: blob:",
-	"media-src data: blob:",
-	"worker-src blob:",
-	"connect-src 'none'",
-	"form-action 'none'",
-	"base-uri 'none'",
-	"frame-ancestors 'self'",
-].join("; ");
+function frameCsp(noCdn: boolean): string {
+	return [
+		"sandbox allow-scripts",
+		"default-src 'none'",
+		noCdn
+			? "script-src 'unsafe-inline' 'unsafe-eval' data: blob:"
+			: `script-src 'unsafe-inline' 'unsafe-eval' data: blob: ${CDN}`,
+		noCdn
+			? "style-src 'unsafe-inline' data:"
+			: `style-src 'unsafe-inline' data: https://fonts.googleapis.com ${CDN}`,
+		noCdn ? "font-src data:" : `font-src data: https://fonts.gstatic.com ${CDN}`,
+		"img-src data: blob:",
+		"media-src data: blob:",
+		"worker-src blob:",
+		"connect-src 'none'",
+		"form-action 'none'",
+		"base-uri 'none'",
+		"frame-ancestors 'self'",
+	].join("; ");
+}
+
+const FRAME_CSP = frameCsp(false);
+const FRAME_CSP_NO_CDN = frameCsp(true);
 
 const FRAME_HTML = `<!doctype html><meta charset="utf-8"><script>
 addEventListener("message", (event) => {
@@ -40,11 +49,11 @@ addEventListener("message", (event) => {
 parent.postMessage({ type: "hikidashi:ready" }, "*");
 </script>`;
 
-export function frameResponse(): Response {
+export function frameResponse(options?: { noCdn?: boolean | undefined }): Response {
 	return new Response(FRAME_HTML, {
 		headers: {
 			"Content-Type": "text/html; charset=utf-8",
-			"Content-Security-Policy": FRAME_CSP,
+			"Content-Security-Policy": options?.noCdn ? FRAME_CSP_NO_CDN : FRAME_CSP,
 			"Cache-Control": "no-store",
 			"X-Content-Type-Options": "nosniff",
 			"Referrer-Policy": "no-referrer",

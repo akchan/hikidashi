@@ -8,8 +8,18 @@ import { app } from "../src/cloudflare.ts";
 const local = { ...env, LOCAL_DEV: "1" } as Env;
 const stub = () => exports.Workspace.getByName("default");
 
-export const request = async (path: string, init: RequestInit = {}): Promise<Response> =>
-	app.request(`http://localhost${path}`, init, local);
+export const request = async (path: string, init: RequestInit = {}): Promise<Response> => {
+	const headers = new Headers(init.headers);
+	const method = (init.method ?? "GET").toUpperCase();
+	if (
+		!["GET", "HEAD"].includes(method) &&
+		!headers.has("X-Hikidashi-Actor") &&
+		!headers.has("Origin")
+	) {
+		headers.set("Origin", "http://localhost");
+	}
+	return app.request(`http://localhost${path}`, { ...init, headers }, local);
+};
 
 export const sql = (query: string, ...bindings: Array<string | number>): Promise<void> =>
 	runInDurableObject(stub(), (_, state) => {

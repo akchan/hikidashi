@@ -42,6 +42,8 @@ export type ServeOptions = {
 	retentionDays?: number | null | undefined;
 	/** Invalidates every browser session */
 	resetSessions?: boolean;
+	/** Disables external CDN scripts, styles, and fonts inside sandboxed HTML documents */
+	noCdn?: boolean;
 	/**
 	 * Called when a new setting would delete documents right away. Returning false cancels without
 	 * changing anything
@@ -105,6 +107,7 @@ export async function serve(options: ServeOptions): Promise<LocalServer | undefi
 				return new Response(null, { status: 200 });
 			},
 			isDev: false,
+			noCdn: options.noCdn === true,
 		}));
 		const server = createAdaptorServer({
 			overrideGlobalObjects: false,
@@ -125,7 +128,19 @@ export async function serve(options: ServeOptions): Promise<LocalServer | undefi
 				for (const [name, value] of Object.entries(incoming.headers)) {
 					if (value !== undefined) headers.set(name, String(value));
 				}
-				const url = new URL(incoming.url ?? "/", `http://${incoming.headers.host}`);
+				const host = incoming.headers.host;
+				const rawUrl = incoming.url ?? "/";
+				let parsedHost: URL | undefined;
+				try {
+					if (host) parsedHost = new URL(`http://${host}`);
+				} catch {
+					parsedHost = undefined;
+				}
+				if (!parsedHost || parsedHost.host !== host || !rawUrl.startsWith("/")) {
+					socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+					return;
+				}
+				const url = new URL(rawUrl, parsedHost.origin);
 				const upgrade = { accepted: false };
 				const response = await app.fetch(new Request(url, { headers }), { upgrade });
 				if (upgrade.accepted) {

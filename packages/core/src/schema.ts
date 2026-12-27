@@ -52,7 +52,7 @@ export const assetSchema = z.object({
 	 */
 	ref: z.string().min(1).max(2048),
 	hash: hashSchema,
-	type: z.string().regex(/^[\w.+-]+\/[\w.+-]+(;[\w.+-]+=[\w.+-]+)*$/),
+	type: z.string().max(255).regex(/^[\w.+-]+\/[\w.+-]+(;[\w.+-]+=[\w.+-]+)*$/),
 });
 
 export const pushRequestSchema = z.object({
@@ -223,7 +223,12 @@ export const saveEditsSchema = z
 		edits: z.array(editSchema.extend({ lost: z.boolean().optional() })).max(500),
 		assets: z.array(assetSchema).max(100).default([]),
 	})
-	.refine((p) => p.edits.length + p.assets.length > 0, NO_CHANGES);
+	.refine((p) => p.edits.length + p.assets.length > 0, NO_CHANGES)
+	.refine(
+		(p) =>
+			p.edits.reduce((sum, e) => sum + e.before.length + e.after.length, 0) <= MAX_ITEM_BYTES,
+		"The edits exceed the size limit",
+	);
 
 export const documentSchema = z.object({
 	id: z.string(),
