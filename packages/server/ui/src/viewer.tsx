@@ -22,7 +22,7 @@ import type {
 import { t } from "./i18n.ts";
 import { Modal } from "./parts.tsx";
 import { lastLine, usePopup } from "./popup.ts";
-import { SAVE_KEY } from "./render.ts";
+import { withFrameAgent } from "./render.ts";
 import { toggleSidebar } from "./stored.ts";
 
 const index = z.number().int().nonnegative();
@@ -40,14 +40,14 @@ const boxSchema = z.object({
 const messageSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("hikidashi:ready") }),
 	z.object({ type: z.literal("hikidashi:loaded") }),
-	z.object({ type: z.literal("hikidashi:open"), url: z.string() }),
+	z.object({ type: z.literal("hikidashi:open"), key: z.string(), url: z.string() }),
 	z.object({
 		type: z.literal("hikidashi:selection"),
 		anchor: anchorSchema.nullable(),
 		box: boxSchema.nullable(),
 		items: z.array(z.string()),
 	}),
-	z.object({ type: z.literal("hikidashi:pick"), anchor: anchorSchema }),
+	z.object({ type: z.literal("hikidashi:pick"), key: z.string(), anchor: anchorSchema }),
 	z.object({
 		type: z.literal("hikidashi:located"),
 		boxes: z.record(z.string(), boxSchema),
@@ -70,7 +70,7 @@ const messageSchema = z.discriminatedUnion("type", [
 	z.object({ type: z.literal("hikidashi:patched"), patches: index }),
 	z.object({ type: z.literal("hikidashi:save-key"), key: z.string(), patches: index }),
 	z.object({ type: z.literal("hikidashi:sidebar-key") }),
-	z.object({ type: z.literal("hikidashi:settled"), hks: z.array(z.number()) }),
+	z.object({ type: z.literal("hikidashi:settled"), key: z.string(), hks: z.array(z.number()) }),
 	z.object({
 		type: z.literal("hikidashi:flushed"),
 		caret: z.object({ hk: index, at: index }).optional(),
@@ -78,7 +78,7 @@ const messageSchema = z.discriminatedUnion("type", [
 	}),
 	z.object({ type: z.literal("hikidashi:idle") }),
 	z.object({ type: z.literal("hikidashi:uneditable") }),
-	z.object({ type: z.literal("hikidashi:edit-image"), image: index }),
+	z.object({ type: z.literal("hikidashi:edit-image"), key: z.string(), image: index }),
 	z.object({
 		type: z.literal("hikidashi:drop"),
 		key: z.string(),
@@ -226,6 +226,7 @@ export function Frame({
 
 	useEffect(() => {
 		let sent = false;
+		const saveKey = crypto.randomUUID();
 		const onMessage = (event: MessageEvent<unknown>): void => {
 			const target = frame.current?.contentWindow;
 			if (!target || event.source !== target) return;
@@ -235,7 +236,7 @@ export function Frame({
 			const { events: on, scrollTo: y } = latest.current;
 			switch (message.type) {
 				case "hikidashi:ready":
-					if (!sent) target.postMessage({ html }, "*");
+					if (!sent) target.postMessage({ html: withFrameAgent(html, saveKey) }, "*");
 					sent = true;
 					break;
 				case "hikidashi:loaded":
@@ -244,7 +245,7 @@ export function Frame({
 					post({ type: "hikidashi:scroll", y });
 					break;
 				case "hikidashi:open":
-					setLink(linkOf(message.url));
+					if (message.key === saveKey) setLink(linkOf(message.url));
 					break;
 				case "hikidashi:selection":
 					setSelection(
@@ -254,7 +255,7 @@ export function Frame({
 					);
 					break;
 				case "hikidashi:pick":
-					on.onComment(message.anchor);
+					if (message.key === saveKey) on.onComment(message.anchor);
 					break;
 				case "hikidashi:located":
 					resize(message.max);
@@ -275,10 +276,10 @@ export function Frame({
 					on.onScroll(message.y);
 					break;
 				case "hikidashi:edit":
-					if (message.key === SAVE_KEY) on.onEdit(message);
+					if (message.key === saveKey) on.onEdit(message);
 					break;
 				case "hikidashi:settled":
-					on.onSettled(message.hks);
+					if (message.key === saveKey) on.onSettled(message.hks);
 					break;
 				case "hikidashi:flushed":
 					onFlushed.current?.(message);
@@ -287,13 +288,13 @@ export function Frame({
 					toggleSidebar();
 					break;
 				case "hikidashi:save-key":
-					if (message.key === SAVE_KEY) on.onSaveKey(message.patches);
+					if (message.key === saveKey) on.onSaveKey(message.patches);
 					break;
 				case "hikidashi:edit-image":
-					on.onEditImage(message.image);
+					if (message.key === saveKey) on.onEditImage(message.image);
 					break;
 				case "hikidashi:drop":
-					if (message.key === SAVE_KEY) on.onDrop(message.target, message);
+					if (message.key === saveKey) on.onDrop(message.target, message);
 					break;
 				case "hikidashi:dropped":
 					on.onDropped();

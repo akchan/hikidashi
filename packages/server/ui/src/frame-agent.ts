@@ -63,10 +63,10 @@ export type Box = { left: number; top: number; right: number; bottom: number };
 export type FromFrame =
 	| { type: "hikidashi:ready" }
 	| { type: "hikidashi:loaded" }
-	| { type: "hikidashi:open"; url: string }
+	| { type: "hikidashi:open"; key: string; url: string }
 	/** items lists what is in the selected range, even if it contains no text to comment on */
 	| { type: "hikidashi:selection"; anchor: Anchor | null; box: Box | null; items: string[] }
-	| { type: "hikidashi:pick"; anchor: Anchor }
+	| { type: "hikidashi:pick"; key: string; anchor: Anchor }
 	| {
 			type: "hikidashi:located";
 			boxes: Record<string, Box>;
@@ -96,7 +96,7 @@ export type FromFrame =
 	 * The user left an element. In suggestion mode, hks lists the elements the user has finished
 	 * editing. They cannot be edited further until a reply arrives
 	 */
-	| { type: "hikidashi:settled"; hks: number[] }
+	| { type: "hikidashi:settled"; key: string; hks: number[] }
 	/**
 	 * The user pressed the key to save. In this and in the other messages that change the document,
 	 * key is the one given to the agent
@@ -107,7 +107,7 @@ export type FromFrame =
 	| { type: "hikidashi:flushed"; caret?: Caret | undefined; isBusy: boolean }
 	| { type: "hikidashi:idle" }
 	| { type: "hikidashi:uneditable" }
-	| { type: "hikidashi:edit-image"; image: number }
+	| { type: "hikidashi:edit-image"; key: string; image: number }
 	| {
 			type: "hikidashi:drop";
 			key: string;
@@ -127,17 +127,51 @@ export function frameAgent(
 	saveKey: string,
 ): void {
 	// The document's scripts must not be able to read the key, replace what it is sent through, or
-	// make another key look like the one for saving
+	// tamper with built-in getters/methods used to read trusted user input
 	document.currentScript?.remove();
 	const host = parent;
 	const call = Reflect.apply.bind(Reflect);
-	const readerOf = (name: "key" | "metaKey" | "ctrlKey"): ((event: KeyboardEvent) => unknown) => {
-		const property = Object.getOwnPropertyDescriptor(KeyboardEvent.prototype, name);
-		// The event is passed as this
+	const getterOf = <T, R>(proto: object, name: string): ((target: T) => R) => {
 		// oxlint-disable-next-line typescript/unbound-method
-		return (event) => (property?.get ? call(property.get, event, []) : undefined);
+		const getter = Object.getOwnPropertyDescriptor(proto, name)?.get;
+		return (target) => (getter ? (call(getter, target, []) as R) : (undefined as R));
 	};
-	const [keyOf, metaOf, ctrlOf] = [readerOf("key"), readerOf("metaKey"), readerOf("ctrlKey")];
+	const keyOf = getterOf<KeyboardEvent, unknown>(KeyboardEvent.prototype, "key");
+	const metaOf = getterOf<KeyboardEvent, unknown>(KeyboardEvent.prototype, "metaKey");
+	const ctrlOf = getterOf<KeyboardEvent, unknown>(KeyboardEvent.prototype, "ctrlKey");
+	const shiftOf = getterOf<KeyboardEvent, unknown>(KeyboardEvent.prototype, "shiftKey");
+	const altOf = getterOf<KeyboardEvent, unknown>(KeyboardEvent.prototype, "altKey");
+	const keyComposingOf = getterOf<KeyboardEvent, unknown>(KeyboardEvent.prototype, "isComposing");
+	const inputDataOf = getterOf<InputEvent, string | null>(InputEvent.prototype, "data");
+	const inputTypeOf = getterOf<InputEvent, string>(InputEvent.prototype, "inputType");
+	const inputTransferOf = getterOf<InputEvent, DataTransfer | null>(
+		InputEvent.prototype,
+		"dataTransfer",
+	);
+	const transferFilesOf = getterOf<DataTransfer, FileList>(DataTransfer.prototype, "files");
+	const transferGetData = Object.getOwnPropertyDescriptor(DataTransfer.prototype, "getData")
+		?.value as typeof DataTransfer.prototype.getData;
+	const clipboardDataOf = getterOf<ClipboardEvent, DataTransfer | null>(
+		ClipboardEvent.prototype,
+		"clipboardData",
+	);
+	const dragDataOf = getterOf<DragEvent, DataTransfer | null>(DragEvent.prototype, "dataTransfer");
+	const fileNameOf = getterOf<File, string>(File.prototype, "name");
+	const fileTypeOf = getterOf<Blob, string>(Blob.prototype, "type");
+	const blobArrayBuffer = Object.getOwnPropertyDescriptor(Blob.prototype, "arrayBuffer")
+		?.value as typeof Blob.prototype.arrayBuffer;
+	const inputValueOf = getterOf<HTMLInputElement, string>(HTMLInputElement.prototype, "value");
+	const textDataOf = getterOf<CharacterData, string>(CharacterData.prototype, "data");
+	const strSlice = Object.getOwnPropertyDescriptor(String.prototype, "slice")
+		?.value as typeof String.prototype.slice;
+	const strTrim = Object.getOwnPropertyDescriptor(String.prototype, "trim")
+		?.value as typeof String.prototype.trim;
+	const strTrimEnd = Object.getOwnPropertyDescriptor(String.prototype, "trimEnd")
+		?.value as typeof String.prototype.trimEnd;
+	const strReplace = Object.getOwnPropertyDescriptor(String.prototype, "replace")
+		?.value as typeof String.prototype.replace;
+	const strStartsWith = Object.getOwnPropertyDescriptor(String.prototype, "startsWith")
+		?.value as typeof String.prototype.startsWith;
 	const isSaveKey = (event: KeyboardEvent): boolean => {
 		const key = keyOf(event);
 		if (!event.isTrusted || (key !== "s" && key !== "S")) return false;
@@ -156,8 +190,10 @@ export function frameAgent(
 	const found = new Map<string, Range | Element>();
 	/** Items in found that are only shown next to the element, because they have no exact place */
 	const beside = new Set<string>();
-	const post = (message: FromFrame, transfer: Transferable[] = []): void =>
-		host.postMessage(message, "*", transfer);
+	const post = (message: FromFrame, transfer?: Transferable[]): void => {
+		if (transfer && transfer.length > 0) host.postMessage(message, "*", transfer);
+		else host.postMessage(message, "*");
+	};
 	const strip = (value: string): string => value.replace(/\s+/g, "");
 	const elementOf = (target: EventTarget | Node | null): Element | null =>
 		target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
@@ -661,12 +697,6 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		if (!on) getSelection()?.removeAllRanges();
 	};
 	const isBreak = (glue: HTMLElement | undefined): boolean => glue instanceof HTMLBRElement;
-	const valueOf = (entry: Entry): string => {
-		let value = entry.parts.map((p, i) => p.data + (isBreak(entry.glue[i]) ? BREAK : "")).join("");
-		if (!entry.before.includes(EMPTY)) value = value.replaceAll(EMPTY, "");
-		// An &nbsp; inserted to make a space at the edge visible is saved as a regular space
-		return entry.before.includes("\u00a0") ? value : value.replaceAll("\u00a0", " ");
-	};
 	/**
 	 * Compares with the current value and carries over where each remaining character was in the
 	 * original
@@ -683,15 +713,8 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		const added = Array.from({ length: value.length - head - tail }, () => -1);
 		return [...origin.slice(0, head), ...added, ...origin.slice(origin.length - tail)];
 	};
-	/** Picks up what the browser changed during IME composition, then returns the current state */
-	const stateOf = (entry: Entry): State => {
-		const value = valueOf(entry);
-		if (value !== entry.value) {
-			entry.origin = trace(entry, value);
-			entry.value = value;
-		}
-		return [entry, entry.value, entry.origin];
-	};
+	/** Returns the entry's private in-memory state, without reading DOM text that scripts may alter */
+	const stateOf = (entry: Entry): State => [entry, entry.value, entry.origin];
 	const goneMark = (text: string): HTMLElement => {
 		const mark = document.createElement("del");
 		mark.className = "hk-gone";
@@ -763,7 +786,7 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		entry.glue.push(...glue);
 	};
 	const send = (entry: Entry): void => {
-		const after = valueOf(entry);
+		const after = entry.value;
 		if (after === entry.sent) return;
 		entry.sent = after;
 		const { hk, index, before } = entry;
@@ -839,14 +862,14 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 			? elementOf(getSelection()?.anchorNode ?? null)?.closest("[data-hk]")
 			: undefined;
 		if (!suggesting) {
-			if (caret !== lastHolder) post({ type: "hikidashi:settled", hks: [] });
+			if (caret !== lastHolder) post({ type: "hikidashi:settled", key: saveKey, hks: [] });
 			lastHolder = caret;
 			return;
 		}
 		const hks = new Set<number>();
 		for (const entry of new Set(entries.values())) {
 			const holder = entry.parts[0]?.parentElement;
-			if (!holder || valueOf(entry) === entry.before || locked.has(holder)) continue;
+			if (!holder || entry.value === entry.before || locked.has(holder)) continue;
 			// SVG text is edited in an input field, so ignore the caret position
 			const isInside = caret && (holder.contains(caret) || caret.contains(holder));
 			if (isInside && holder instanceof HTMLElement) continue;
@@ -855,7 +878,7 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 			holder.contentEditable = "false";
 			locked.add(holder);
 		}
-		if (hks.size > 0) post({ type: "hikidashi:settled", hks: [...hks] });
+		if (hks.size > 0) post({ type: "hikidashi:settled", key: saveKey, hks: [...hks] });
 	};
 	type Span = { entry: Entry; start: number; end: number };
 	/**
@@ -902,7 +925,7 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		let grown = 0;
 		for (const span of layout(holder).spans) {
 			if (span.entry === entry) return { hk: entry.hk, at: span.start + grown + position };
-			grown += valueOf(span.entry).length - span.entry.before.length;
+			grown += span.entry.value.length - span.entry.before.length;
 		}
 		return undefined;
 	};
@@ -1162,21 +1185,36 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 	const onBeforeInput = (event: InputEvent): void => {
 		if (isOwnField(event) || !event.isTrusted) return;
 		event.stopImmediatePropagation();
-		// Leave IME composition to the browser and read the result after it is committed
-		if (event.inputType === "insertCompositionText") return;
+		const inputType = inputTypeOf(event) ?? "";
+		// Leave IME composition to the browser and track only the trusted composition text
+		if (inputType === "insertCompositionText" || inputType === "insertFromComposition") {
+			if (composing) composing.inserted = inputDataOf(event) ?? "";
+			return;
+		}
+		if (inputType === "deleteCompositionText") {
+			if (composing) composing.inserted = "";
+			return;
+		}
 		event.preventDefault();
 		const [range] = event.getTargetRanges();
 		if (!range) return;
-		const { inputType } = event;
 		if (/^delete.*(Backward|Forward)$/.test(inputType)) {
 			if (deleteAcross(inputType.endsWith("Forward"))) return;
 		}
 		if (inputType === "insertParagraph" || inputType === "insertLineBreak") {
 			replaceRange(range, BREAK);
-		} else if (inputType.startsWith("delete")) replaceRange(range, "");
-		else if (inputType.startsWith("insert")) {
-			const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
-			if (text !== "") replaceRange(range, text.trimEnd().replace(/\r?\n/g, BREAK) || text);
+		} else if (call(strStartsWith, inputType, ["delete"])) replaceRange(range, "");
+		else if (call(strStartsWith, inputType, ["insert"])) {
+			const transfer = inputTransferOf(event);
+			const text =
+				inputDataOf(event) ??
+				(transfer ? call(transferGetData, transfer, ["text/plain"]) : "") ??
+				"";
+			if (text !== "") {
+				const trimmed = call(strTrimEnd, text, []);
+				const normalized = call(strReplace, trimmed, [/\r?\n/g, BREAK]);
+				replaceRange(range, normalized || text);
+			}
 		}
 	};
 	/**
@@ -1188,7 +1226,15 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		if (composing || document.querySelector(".hk-label")) delayed.push(run);
 		else run();
 	};
-	let composing: { node: Text | undefined; text: string; entry: Entry | undefined } | undefined;
+	let composing:
+		| {
+				node: Text | undefined;
+				text: string;
+				entry: Entry | undefined;
+				at: number;
+				inserted: string;
+		  }
+		| undefined;
 	const onCompositionStart = (event: CompositionEvent): void => {
 		if (isOwnField(event) || !event.isTrusted) return;
 		event.stopImmediatePropagation();
@@ -1196,21 +1242,28 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		if (selection && !selection.isCollapsed) replaceRange(selection.getRangeAt(0), "");
 		const node = selection?.anchorNode instanceof Text ? selection.anchorNode : undefined;
 		const entry = node && entries.get(node);
+		const at = entry && node ? positionIn(entry, node, selection?.anchorOffset ?? 0) : 0;
 		if (entry) undo.push({ values: [stateOf(entry)], caret: caretNow() });
 		redo.length = 0;
-		composing = { node, text: node?.data ?? "", entry };
+		composing = { node, text: node ? textDataOf(node) : "", entry, at, inserted: "" };
 	};
 	const onCompositionEnd = (event: CompositionEvent): void => {
 		// Chrome sends this one as an untrusted event
 		if (isOwnField(event) || !composing) return;
 		event.stopImmediatePropagation();
-		const { node, text, entry } = composing;
+		const { node, text, entry, at, inserted } = composing;
 		composing = undefined;
 		setTimeout(() => {
 			if (entry) {
-				const caret = caretNow();
-				write(entry, valueOf(entry));
-				if (caret) placeCaret(...caret);
+				const value =
+					call(strSlice, entry.value, [0, at]) + inserted + call(strSlice, entry.value, [at]);
+				const origin = [
+					...entry.origin.slice(0, at),
+					...Array.from({ length: inserted.length }, () => -1),
+					...entry.origin.slice(at),
+				];
+				write(entry, value, origin);
+				placeCaret(entry, at + inserted.length);
 				send(entry);
 			} else {
 				if (node) node.data = text ?? "";
@@ -1223,8 +1276,9 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 	/** Key that toggles the left panel. Makes it work while focus is inside the frame */
 	const onSidebarKey = (event: KeyboardEvent): void => {
 		const isMac = navigator.platform.startsWith("Mac");
-		if (!(isMac ? event.metaKey : event.ctrlKey) || event.shiftKey || event.altKey) return;
-		if (event.key.toLowerCase() !== "b") return;
+		if (!(isMac ? metaOf(event) : ctrlOf(event)) || shiftOf(event) || altOf(event)) return;
+		const key = keyOf(event);
+		if (typeof key !== "string" || key.toLowerCase() !== "b") return;
 		event.preventDefault();
 		event.stopImmediatePropagation();
 		post({ type: "hikidashi:sidebar-key" });
@@ -1233,16 +1287,17 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		if (isOwnField(event) || !event.isTrusted) return;
 		// Keep typed characters from triggering the document's own shortcuts
 		event.stopImmediatePropagation();
-		if (isSaveKey(event) && !event.isComposing) {
+		if (isSaveKey(event) && !keyComposingOf(event)) {
 			event.preventDefault();
 			post({ type: "hikidashi:save-key", key: saveKey, patches: patchCount });
 			return;
 		}
-		if (!(event.metaKey || event.ctrlKey) || event.isComposing) return;
-		const key = event.key.toLowerCase();
+		if (!(metaOf(event) || ctrlOf(event)) || keyComposingOf(event)) return;
+		const rawKey = keyOf(event);
+		const key = typeof rawKey === "string" ? rawKey.toLowerCase() : "";
 		if (key === "z" || key === "y") {
 			event.preventDefault();
-			if (key === "y" || event.shiftKey) travel(redo, undo);
+			if (key === "y" || shiftOf(event)) travel(redo, undo);
 			else travel(undo, redo);
 		}
 	};
@@ -1256,33 +1311,35 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		}
 		const box = label.getBoundingClientRect();
 		const field = document.createElement("input");
-		const started = valueOf(entry);
+		const started = entry.value;
+		const startedTrimmed = call(strTrim, started, []);
 		const startedAt = stateOf(entry);
 		field.className = "hk-label";
 		field.dataset["hkUi"] = "";
-		field.value = started.trim();
+		field.value = startedTrimmed;
 		field.style.cssText = `left:${box.left + scrollX - 6}px;top:${box.top + scrollY - 4}px;width:${box.width + 32}px;font:${Math.max(12, box.height * 0.7)}px sans-serif`;
 		document.documentElement.append(field);
 		field.focus();
 		// The document's scripts can change the field, but only the user can cause trusted events
-		let typed = field.value;
+		let typed = startedTrimmed;
 		field.addEventListener("input", (event) => {
 			if (!event.isTrusted) return;
-			typed = field.value;
+			typed = inputValueOf(field);
 			write(entry, typed);
 		});
 		field.addEventListener("keydown", (event) => {
 			event.stopPropagation();
-			if (event.isComposing || !event.isTrusted) return;
-			if (event.key === "Escape") typed = started.trim();
+			if (keyComposingOf(event) || !event.isTrusted) return;
+			const key = keyOf(event);
+			if (key === "Escape") typed = startedTrimmed;
 			const isSave = isSaveKey(event);
 			if (isSave) event.preventDefault();
 			// Leaving the field sends its text
-			if (event.key === "Escape" || event.key === "Enter" || isSave) field.blur();
+			if (key === "Escape" || key === "Enter" || isSave) field.blur();
 			if (isSave) post({ type: "hikidashi:save-key", key: saveKey, patches: patchCount });
 		});
 		field.addEventListener("blur", () => {
-			const value = typed === started.trim() ? started : typed;
+			const value = typed === startedTrimmed ? started : typed;
 			if (value !== started) undo.push({ values: [startedAt], caret: undefined });
 			write(entry, value);
 			send(entry);
@@ -1306,17 +1363,29 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		return holder ? { hk: Number(holder.dataset["hk"]) } : undefined;
 	};
 	const takeImage = async (files: FileList | undefined, element: Element | null): Promise<void> => {
-		const file = [...(files ?? [])].find((f) => f.type.startsWith("image/"));
+		let file: File | undefined;
+		let mime = "";
+		if (files) {
+			for (let i = 0; i < files.length; i++) {
+				const candidate = files[i];
+				if (!candidate) continue;
+				const candidateMime = fileTypeOf(candidate) ?? "";
+				if (call(strStartsWith, candidateMime, ["image/"])) {
+					file = candidate;
+					mime = candidateMime;
+					break;
+				}
+			}
+		}
 		const target = imageTarget(element);
 		if (!file) return;
 		if (!target) {
 			post({ type: "hikidashi:uneditable" });
 			return;
 		}
-		const data = await file.arrayBuffer();
-		post({ type: "hikidashi:drop", key: saveKey, target, name: file.name, mime: file.type, data }, [
-			data,
-		]);
+		const name = fileNameOf(file) ?? "";
+		const data = await call(blobArrayBuffer, file, []);
+		post({ type: "hikidashi:drop", key: saveKey, target, name, mime, data }, [data]);
 	};
 
 	addEventListener(
@@ -1325,6 +1394,7 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 			const element = elementOf(event.target);
 			if (element?.closest("[data-hk-ui]")) return;
 			if (mode === "pick") {
+				if (!event.isTrusted) return;
 				event.preventDefault();
 				event.stopPropagation();
 				const target = pickable(event.target);
@@ -1335,10 +1405,11 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 					suffix: "",
 					element: { path: pathOf(target), label: labelOf(target) },
 				};
-				post({ type: "hikidashi:pick", anchor });
+				post({ type: "hikidashi:pick", key: saveKey, anchor });
 				return;
 			}
 			if (mode === "edit") {
+				if (!event.isTrusted) return;
 				event.preventDefault();
 				event.stopPropagation();
 				const marked = element?.closest<HTMLElement>("[data-hk-p]")?.dataset["hkP"];
@@ -1347,7 +1418,7 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 				lastPoint = element;
 				const image = element?.closest<HTMLElement>("img[data-hk-img]")?.dataset["hkImg"];
 				if (image !== undefined) {
-					post({ type: "hikidashi:edit-image", image: Number(image) });
+					post({ type: "hikidashi:edit-image", key: saveKey, image: Number(image) });
 					return;
 				}
 				const label = element?.closest<SVGElement>("svg [data-hk]");
@@ -1357,9 +1428,9 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 			const link = element?.closest("a[href]");
 			if (link && !event.defaultPrevented) {
 				const href = link.getAttribute("href") ?? "";
-				if (!href.startsWith("#")) {
+				if (!call(strStartsWith, href, ["#"])) {
 					event.preventDefault();
-					post({ type: "hikidashi:open", url: href });
+					if (event.isTrusted) post({ type: "hikidashi:open", key: saveKey, url: href });
 				}
 				return;
 			}
@@ -1392,11 +1463,14 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 	addEventListener("drop", (event) => {
 		// In every mode, keep a dropped image file from opening inside the frame
 		event.preventDefault();
-		if (mode === "edit" && event.isTrusted)
-			void takeImage(event.dataTransfer?.files, elementOf(event.target));
+		if (mode === "edit" && event.isTrusted) {
+			const transfer = dragDataOf(event);
+			void takeImage(transfer ? transferFilesOf(transfer) : undefined, elementOf(event.target));
+		}
 	});
 	addEventListener("paste", (event) => {
-		const files = event.clipboardData?.files;
+		const clipboard = clipboardDataOf(event);
+		const files = clipboard ? transferFilesOf(clipboard) : undefined;
 		if (mode !== "edit" || !event.isTrusted || !files?.length) return;
 		event.preventDefault();
 		event.stopImmediatePropagation();

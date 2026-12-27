@@ -5,11 +5,16 @@ import { frameAgent } from "./frame-agent.ts";
 import { COLORS } from "./people.ts";
 
 /**
- * Shows that an edit or a request to save comes from the frame agent and not from the document's
- * scripts. Edits are saved without being asked, so the scripts must not be able to send them
+ * Placeholder placed in head so that patchesOf sees a stable document while each iframe load gets
+ * its own fresh saveKey right before being written to the frame.
  */
-export const SAVE_KEY = crypto.randomUUID();
-const AGENT = `<script>(${frameAgent.toString()})(${locateQuote.toString()}, ${JSON.stringify(COLORS)}, "${SAVE_KEY}")</script>`;
+const AGENT_SLOT = `<!--hk-agent-${crypto.randomUUID()}-->`;
+export const withFrameAgent = (html: string, saveKey: string): string =>
+	html.replace(
+		AGENT_SLOT,
+		() =>
+			`<script>(${frameAgent.toString()})(${locateQuote.toString()}, ${JSON.stringify(COLORS)}, ${JSON.stringify(saveKey)})</script>`,
+	);
 
 export type RenderedVersion = Omit<Rendered, "html"> & {
 	html: string;
@@ -64,7 +69,7 @@ export function renderVersion(
 	const rendered = renderHtml(content, {
 		assetUrl: (ref) => file(ref)?.url,
 		assetText: (ref) => file(ref)?.text,
-		head: AGENT,
+		head: AGENT_SLOT,
 		marks,
 	});
 	const places = new Map<string, Place>();
