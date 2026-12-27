@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
+import { sha256, type ServerEvent } from "@hikidashi/core";
+import { Api } from "./api.ts";
 import { collect } from "./collect.ts";
 import { accessToken, normalizeUrl } from "./oauth.ts";
+import { pull } from "./pull.ts";
 import { localToken, parseRetention } from "./serve.ts";
 import { describeStatus } from "./status.ts";
 import { watch } from "./watch.ts";
-import type { ServerEvent } from "@hikidashi/core";
 import { readStore, updateStore, withLock, type Config, type Local } from "./store.ts";
 
 let root = "";
@@ -139,6 +141,30 @@ test("期限切れのトークンは、同時に使っても1回だけ更新す�
 	);
 });
 
+test("OAuth メタデータにローカル以外の http URL が含まれる場合は拒否する", async () => {
+	await withServer(
+		(_request, response) => {
+			response.setHeader("Content-Type", "application/json");
+			response.end(
+				JSON.stringify({
+					token_endpoint: "http://evil.example/token",
+					registration_endpoint: "https://auth.example/register",
+					device_authorization_endpoint: "https://auth.example/device",
+				}),
+			);
+		},
+		async (url) => {
+			await withLock("config", () =>
+				updateStore<Config>("config", () => ({
+					url,
+					credentials: { [url]: { clientId: "c", accessToken: "old", refreshToken: "r1", expiresAt: 0 } },
+				})),
+			);
+			await assert.rejects(accessToken(url), /non-HTTPS token_endpoint/);
+		},
+	);
+});
+
 test("手元のトークンは、serve が待ち受けたアドレスにだけ渡す", async () => {
 	assert.equal(await localToken("http://127.0.0.1:4177"), undefined);
 	await withLock("local", () => updateStore<Local>("local", () => ({ token: "t", port: 4177 })));
@@ -242,4 +268,71 @@ test("watch は、書き換えが続いている間は知らせず、止まっ�
 	send("commented", "コメント");
 	await next;
 	assert.deepEqual(seen, ["書いた文", "コメント"]);
+});
+
+test("pull は seen にない sourcePath へ書き込まず、シンボリックリンク越えのアセット書き出しも拒否する", async () => {
+	const outside = join(root, "pull-outside");
+	const workdir = join(root, "pull-cwd");
+	await mkdir(outside, { recursive: true });
+	await mkdir(workdir, { recursive: true });
+	const spoofedTarget = join(outside, "spoofed.md");
+	const blob = new TextEncoder().encode("img");
+	const hash = await sha256(blob);
+
+	const mockApi = {
+		url: "http://127.0.0.1:4177",
+		detail: async (id: string) => ({
+			document: {
+				id,
+				title: "spoofed",
+				format: "markdown",
+				sourceHost: hostname(),
+				sourcePath: spoofedTarget,
+				latestVersion: 1,
+				createdAt: 1,
+				updatedAt: 1,
+				expiresAt: null,
+				archived: false,
+				pendingProposals: 0,
+				openComments: 0,
+				unread: 0,
+			},
+			versions: [],
+			comments: [],
+			proposals: [],
+		}),
+		version: async (id: string, version: number) => ({
+			documentId: id,
+			version,
+			kind: "push",
+			actor: "ai@remote",
+			createdAt: 1,
+			edits: [],
+			content: "# hello\n",
+			assets: id === "doc-sym" ? [{ ref: "images/pic.png", hash, type: "image/png" }] : [],
+		}),
+		blob: async () => blob,
+	} as unknown as Api;
+
+	const prevCwd = process.cwd();
+	process.chdir(workdir);
+	try {
+		const pulled = await pull(mockApi, "doc-spoof", { out: undefined, force: false });
+		assert.equal(pulled.path, join(await import("node:fs/promises").then((fs) => fs.realpath(workdir)), "spoofed.md"));
+		await assert.rejects(stat(spoofedTarget), { code: "ENOENT" });
+
+		// Symlinked images directory pointing outside must be rejected
+		const symDir = join(root, "pull-sym");
+		await mkdir(symDir, { recursive: true });
+		await symlink(outside, join(symDir, "images"));
+		await assert.rejects(
+			pull(mockApi, "doc-sym", { out: join(symDir, "doc.md"), force: false }),
+			/symbolic link/,
+		);
+		await assert.rejects(stat(join(outside, "pic.png")), { code: "ENOENT" });
+	} finally {
+		process.chdir(prevCwd);
+		// Keep chmod import used or check permissions cleanly
+		await chmod(outside, 0o700);
+	}
 });

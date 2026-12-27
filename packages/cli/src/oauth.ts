@@ -52,15 +52,42 @@ class OAuthError extends Error {
 }
 
 const post = (url: string, params: Record<string, string>): Promise<Response> =>
-	fetch(url, { method: "POST", body: new URLSearchParams(params) });
+	fetch(url, { method: "POST", body: new URLSearchParams(params), redirect: "error" });
+
+function requireEndpointUrl(value: string, label: string, allowHttp: boolean): string {
+	let parsed: URL;
+	try {
+		parsed = new URL(value);
+	} catch {
+		throw new Error(`Invalid ${label} URL returned by the login service`);
+	}
+	if (parsed.protocol !== "https:" && !(allowHttp && parsed.protocol === "http:" && isLocal(parsed.origin))) {
+		throw new Error(`The login service returned a non-HTTPS ${label} URL`);
+	}
+	return parsed.href;
+}
 
 async function discover(url: string): Promise<z.infer<typeof metadataSchema>> {
-	const response = await fetch(new URL("/.well-known/oauth-authorization-server", url)).catch(
-		(error: unknown) => {
-			throw connectionError(url, error instanceof Error ? (error.cause ?? error) : error);
-		},
-	);
-	return parse("Finding the login service", response, metadataSchema);
+	const response = await fetch(new URL("/.well-known/oauth-authorization-server", url), {
+		redirect: "error",
+	}).catch((error: unknown) => {
+		throw connectionError(url, error instanceof Error ? (error.cause ?? error) : error);
+	});
+	const metadata = await parse("Finding the login service", response, metadataSchema);
+	const allowHttp = isLocal(url);
+	return {
+		token_endpoint: requireEndpointUrl(metadata.token_endpoint, "token_endpoint", allowHttp),
+		registration_endpoint: requireEndpointUrl(
+			metadata.registration_endpoint,
+			"registration_endpoint",
+			allowHttp,
+		),
+		device_authorization_endpoint: requireEndpointUrl(
+			metadata.device_authorization_endpoint,
+			"device_authorization_endpoint",
+			allowHttp,
+		),
+	};
 }
 
 function toCredentials(
@@ -92,8 +119,14 @@ export async function login(url: string, print: (line: string) => void): Promise
 		await post(metadata.device_authorization_endpoint, { client_id: clientId, resource: url }),
 		deviceSchema,
 	);
+	const allowHttp = isLocal(url);
+	const verificationUrl = requireEndpointUrl(
+		device.verification_uri_complete ?? device.verification_uri,
+		"verification_uri",
+		allowHttp,
+	);
 	print("Open this URL in your browser, check that the code matches, and approve the login.");
-	print(`  URL:  ${device.verification_uri_complete ?? device.verification_uri}`);
+	print(`  URL:  ${verificationUrl}`);
 	print(`  Code: ${device.user_code}`);
 
 	let interval = device.interval;
@@ -125,6 +158,7 @@ async function register(endpoint: string): Promise<string> {
 	const response = await fetch(endpoint, {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
+		redirect: "error",
 		body: JSON.stringify({
 			client_name: `hikidashi (${hostname()})`,
 			token_endpoint_auth_method: "none",

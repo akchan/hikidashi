@@ -1,6 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { applySplices, findBlobRefs, sha256, toBase64, toLf, type Version } from "@hikidashi/core";
 import { HttpError, type Api } from "./api.ts";
 import { isInside } from "./collect.ts";
@@ -8,6 +9,50 @@ import { remember } from "./push.ts";
 import { readStore, type Seen } from "./store.ts";
 
 export type Pulled = { path: string; version: number; written: string[]; unchanged: boolean };
+
+/** Rejects writing through any symbolic link inside folder or escaping outside folder */
+async function assertNoSymlinkEscape(folder: string, target: string): Promise<void> {
+	const rel = relative(folder, target);
+	const parts = rel.split(sep).filter(Boolean);
+	const realFolder = await realpath(folder).catch(() => undefined);
+	let current = folder;
+	for (const part of parts) {
+		current = join(current, part);
+		const info = await lstat(current).catch((error: unknown) => {
+			if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+			throw error;
+		});
+		if (!info) break;
+		if (info.isSymbolicLink()) {
+			throw new Error(`${rel} cannot be written through a symbolic link`);
+		}
+		if (realFolder !== undefined) {
+			const realCurrent = await realpath(current);
+			if (realCurrent !== realFolder && !isInside(realFolder, realCurrent)) {
+				throw new Error(`${rel} cannot be written, because it points outside the folder`);
+			}
+		}
+	}
+}
+
+async function writeAtomicFile(path: string, data: Uint8Array): Promise<void> {
+	const temporary = `${path}.${randomUUID()}.hikidashi-tmp`;
+	const handle = await open(temporary, "wx");
+	try {
+		await handle.writeFile(data);
+	} catch (error) {
+		await handle.close();
+		await rm(temporary, { force: true });
+		throw error;
+	}
+	await handle.close();
+	try {
+		await rename(temporary, path);
+	} catch (error) {
+		await rm(temporary, { force: true });
+		throw error;
+	}
+}
 
 /**
  * Writes the content and images to files. Stops without overwriting anything if there are
@@ -20,11 +65,18 @@ export async function pull(
 ): Promise<Pulled> {
 	const { document } = await api.detail(id);
 	const latest = await api.version(id, document.latestVersion);
-	const isOrigin = document.sourceHost === hostname();
-	const name = basename(document.sourcePath.replaceAll("\\", "/"));
-	const path = resolve(options.out ?? (isOrigin ? document.sourcePath : name));
+	const seenForUrl = (await readStore<Seen>("seen"))[api.url] ?? {};
+	// Trust document.sourcePath as an automatic write target only when this machine previously
+	// recorded pushing that path to this document ID
+	const knownOrigin = document.sourceHost === hostname() && seenForUrl[document.sourcePath]?.id === id;
+	const rawName = basename(document.sourcePath.replaceAll("\\", "/"));
+	const safeName =
+		rawName && rawName !== "." && rawName !== ".."
+			? rawName
+			: `${id}.${document.format === "html" ? "html" : "md"}`;
+	const path = resolve(options.out ?? (knownOrigin ? document.sourcePath : safeName));
 	const folder = dirname(path);
-	const seen = (await readStore<Seen>("seen"))[api.url]?.[path];
+	const seen = seenForUrl[path];
 	const base =
 		seen?.id === id && seen.version !== latest.version
 			? await api.version(id, seen.version).catch((error: unknown) => {
@@ -36,7 +88,7 @@ export async function pull(
 				? latest
 				: undefined;
 
-	const files: Array<{ path: string; data: Uint8Array }> = [];
+	const files: Array<{ path: string; data: Uint8Array; isAsset: boolean }> = [];
 	const local = await readOptional(path);
 	// The server stores Markdown with LF, so compare and write it with the line breaks of the local file
 	const hasCrlf = document.format === "markdown" && local?.includes("\r\n") === true;
@@ -51,17 +103,18 @@ export async function pull(
 		// If the file still matches the last seen version, there are no local-only changes
 		const isClean = !mine || (base && (await textOf(base)).equals(mine));
 		if (!isClean) clashes.push(path);
-		files.push({ path, data: content });
+		files.push({ path, data: content, isAsset: false });
 	}
 	for (const asset of latest.assets) {
 		if (asset.ref.startsWith("hikidashi-blob:")) continue;
 		const target = resolve(folder, asset.ref);
 		if (!isInside(folder, target)) throw new Error(`${asset.ref} cannot be written, because it points outside the folder`);
+		await assertNoSymlinkEscape(folder, target);
 		const current = await readOptional(target);
 		const hash = current && (await sha256(current));
 		if (hash === asset.hash) continue;
 		if (current && base?.assets.find((a) => a.ref === asset.ref)?.hash !== hash) clashes.push(target);
-		files.push({ path: target, data: await api.blob(asset.hash) });
+		files.push({ path: target, data: await api.blob(asset.hash), isAsset: true });
 	}
 	if (clashes.length > 0 && !options.force) {
 		throw new Error(
@@ -73,12 +126,13 @@ export async function pull(
 		);
 	}
 	for (const file of files) {
+		if (file.isAsset) await assertNoSymlinkEscape(folder, file.path);
 		await mkdir(dirname(file.path), { recursive: true });
-		await writeFile(`${file.path}.hikidashi-tmp`, file.data);
-		await rename(`${file.path}.hikidashi-tmp`, file.path);
+		if (file.isAsset) await assertNoSymlinkEscape(folder, file.path);
+		await writeAtomicFile(file.path, file.data);
 	}
 	// A copy written somewhere else cannot be pushed as a continuation of the original document
-	if (isOrigin && path === document.sourcePath) await remember(api.url, path, id, latest.version);
+	if (knownOrigin && path === document.sourcePath) await remember(api.url, path, id, latest.version);
 	return {
 		path,
 		version: latest.version,
