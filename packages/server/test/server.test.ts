@@ -44,6 +44,24 @@ describe("認証", () => {
 		expect(await attempt("https://t.example", "other")).toBe(false);
 		expect(await attempt("https://other.example", "aud")).toBe(false);
 		expect(await attempt("https://t.example", "aud", other.privateKey)).toBe(false);
+
+		// Optional allowedEmail restricts user JWTs to one owner while still permitting service tokens
+		const restricted = { ...config, allowedEmail: "A@Example.com" };
+		const withPayload = async (payload: Record<string, unknown>, actor?: string) => {
+			const token = await new SignJWT(payload)
+				.setProtectedHeader({ alg: "RS256" })
+				.setIssuer("https://t.example")
+				.setAudience("aud")
+				.setExpirationTime("5m")
+				.sign(privateKey);
+			const headers = new Headers({ "Cf-Access-Jwt-Assertion": token });
+			if (actor) headers.set("X-Hikidashi-Actor", actor);
+			return authenticate(new Request("https://x.example/", { headers }), restricted, keys);
+		};
+		expect((await withPayload({ email: "a@example.com" })).ok).toBe(true);
+		const deniedOther = await withPayload({ email: "other@example.com" });
+		expect(deniedOther).toMatchObject({ ok: false, status: 403 });
+		expect((await withPayload({}, "ci@runner")).ok).toBe(true);
 	});
 	it("ブラウザ、CLI、Service Token を見分ける", () => {
 		const kind = (payload: object, actor: string | null) => {
@@ -58,7 +76,7 @@ describe("認証", () => {
 		expect(kind({}, null)).toBe(400);
 		expect(kind({}, "x@y")).toBe("service");
 	});
-	it("別のサイトや隔離した枠からの書き込みを拒否する", async () => {
+	it("別のサイトや隔離した枠からの書き込み、Origin のないブラウザ書き込みを拒否する", async () => {
 		for (const origin of ["https://evil.example", "null"]) {
 			const response = await call(
 				"/api/blobs/missing",
@@ -67,12 +85,44 @@ describe("認証", () => {
 			);
 			expect(response.status).toBe(403);
 		}
-		const socket = await call(
-			"/api/events",
-			{ headers: { Origin: "null", Upgrade: "websocket" } },
-			null,
+		// Browser write without Origin or Sec-Fetch-Site: same-origin is rejected
+		expect((await call("/api/documents", { method: "POST" }, null)).status).toBe(403);
+		expect(
+			(
+				await call(
+					"/api/documents",
+					{ method: "POST", headers: { "Sec-Fetch-Site": "cross-site" } },
+					null,
+				)
+			).status,
+		).toBe(403);
+		expect(
+			(
+				await call(
+					"/api/documents",
+					{ method: "POST", headers: { Origin: "http://localhost" } },
+					null,
+				)
+			).status,
+		).toBe(201);
+		// Mixed-case Upgrade header must still undergo Origin verification
+		for (const upgrade of ["websocket", "WebSocket"]) {
+			const socket = await call(
+				"/api/events",
+				{ headers: { Origin: "null", Upgrade: upgrade } },
+				null,
+			);
+			expect(socket.status).toBe(403);
+		}
+	});
+	it("通常の JSON API で上限を超えるリクエストボディを拒否する", async () => {
+		const huge = JSON.stringify({ body: "x".repeat(2 * 1024 * 1024 + 1024) });
+		const response = await call(
+			"/api/documents/nonexistent/comments",
+			{ method: "POST", headers: { "Content-Type": "application/json" }, body: huge },
+			"test@server1",
 		);
-		expect(socket.status).toBe(403);
+		expect(response.status).toBe(413);
 	});
 });
 
@@ -81,4 +131,10 @@ it("隔離した枠には制限を付けて返す", async () => {
 	expect(csp).toContain("sandbox allow-scripts;");
 	expect(csp).toContain("connect-src 'none'");
 	expect(csp).not.toContain("allow-same-origin");
+	expect(csp).toContain("https://cdn.jsdelivr.net");
+
+	const strict = await app.request("http://localhost/frame", {}, { ...local, NO_CDN: "1" } as Env);
+	const strictCsp = strict.headers.get("Content-Security-Policy") ?? "";
+	expect(strictCsp).toContain("sandbox allow-scripts;");
+	expect(strictCsp).not.toContain("https://");
 });

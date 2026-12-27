@@ -31,7 +31,12 @@ export function parseRetention(value: string): number | null | undefined {
 }
 
 export async function runServe(
-	options: { port: number; retentionDays: number | null | undefined; resetAuth: boolean },
+	options: {
+		port: number;
+		retentionDays: number | null | undefined;
+		resetAuth: boolean;
+		noCdn?: boolean;
+	},
 	out: (line: string) => void,
 ): Promise<boolean> {
 	// Load the server lazily so that other commands do not pull in the UI libraries and so on
@@ -44,6 +49,7 @@ export async function runServe(
 		token,
 		retentionDays: options.retentionDays,
 		resetSessions: options.resetAuth,
+		noCdn: options.noCdn === true,
 		confirmDeletion: async (count) => {
 			const days = options.retentionDays === 1 ? "1 day" : `${options.retentionDays} days`;
 			const documents = count === 1 ? "1 document" : `${count} documents`;

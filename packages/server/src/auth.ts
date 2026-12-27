@@ -1,7 +1,13 @@
 import { ACTOR_HEADER, actorSchema, type Me } from "@hikidashi/core";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from "jose";
 
-export type AuthConfig = { teamDomain: string; audience: string; localDev: boolean };
+export type AuthConfig = {
+	teamDomain: string;
+	audience: string;
+	localDev: boolean;
+	/** Optional owner email address. When set, user JWTs with any other email are rejected */
+	allowedEmail?: string;
+};
 export type AuthResult =
 	| { ok: true; me: Me }
 	| { ok: false; status: 400 | 401 | 403 | 500; error: string };
@@ -60,6 +66,15 @@ export async function authenticate(
 			audience: config.audience,
 			algorithms: ["RS256"],
 		});
+		const allowed = config.allowedEmail?.trim().toLowerCase();
+		if (allowed) {
+			const email =
+				typeof payload["email"] === "string" ? payload["email"].trim().toLowerCase() : "";
+			// Service tokens have no email claim; reject any user JWT whose email does not match
+			if (email !== "" && email !== allowed) {
+				return denied(403, "This user is not allowed to access this server");
+			}
+		}
 		return identify(payload, actor);
 	} catch {
 		return denied(403, "The Cloudflare Access JWT is not valid");

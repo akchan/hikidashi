@@ -11,10 +11,12 @@ export const app = createApp<Env>((env) => {
 			authenticate(request, {
 				teamDomain: env.ACCESS_TEAM_DOMAIN,
 				audience: env.ACCESS_AUD,
+				allowedEmail: env.ALLOWED_EMAIL,
 				localDev: env.LOCAL_DEV === "1",
 			}),
 		assets: (request) => env.ASSETS.fetch(request),
 		connect: (request) => workspace.fetch(request),
 		isDev: env.LOCAL_DEV === "1",
+		noCdn: env.NO_CDN === "1",
 	};
 });

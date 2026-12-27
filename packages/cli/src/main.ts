@@ -55,6 +55,7 @@ Options:
   --retention <days>  serve: delete documents this many days after their last update, or off to
                       keep them. The setting is remembered (60 days at first)
   --reset-auth        serve: invalidate every browser login and the CLI token, and create a new token
+  --no-cdn            serve: disallow external CDN scripts, styles, and fonts in HTML documents
 
 Set HIKIDASHI_URL to use a different server for one command.`;
 
@@ -114,6 +115,7 @@ async function main(args: string[]): Promise<void> {
 			port: { type: "string" },
 			retention: { type: "string" },
 			"reset-auth": { type: "boolean", default: false },
+			"no-cdn": { type: "boolean", default: false },
 			help: { type: "boolean", short: "h", default: false },
 		},
 	});
@@ -149,7 +151,13 @@ async function main(args: string[]): Promise<void> {
 		if (values.retention !== undefined && retentionDays === undefined) {
 			throw new UsageError("--retention must be a number of days (1 or more) or off");
 		}
-		if (!(await runServe({ port, retentionDays, resetAuth: values["reset-auth"] }, out))) process.exitCode = 1;
+		if (
+			!(await runServe(
+				{ port, retentionDays, resetAuth: values["reset-auth"], noCdn: values["no-cdn"] },
+				out,
+			))
+		)
+			process.exitCode = 1;
 		return;
 	}
 	if (command === "push") {

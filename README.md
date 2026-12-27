@@ -25,21 +25,23 @@ hikidashi gives you a browser review UI backed by either a local Node.js server 
 
 ## Quick start
 
-Install dependencies, build the local UI bundle, and run `hikidashi setup`:
+Run `setup` with `npx`:
 
 ```bash
-npm install
-npm run build:local
-npm run hikidashi -- setup
+npx @akchan/hikidashi setup
 ```
 
-`hikidashi setup` detects installed AI clients (Codex, Claude Code, Claude Desktop, and Antigravity), registers the local `hikidashi mcp` server, and installs the shared `hikidashi` skill (`SKILL.md`).
+It detects installed AI clients (Codex, Claude Code, Claude Desktop, and Antigravity), registers the local `hikidashi mcp` server, and installs the shared `hikidashi` skill (`SKILL.md`).
 
 After setup, just ask your agent to review a document in hikidashi, for example:
 
 > "Put `report.md` in hikidashi so I can review it."
 
 The installed skill instructs the agent to check whether a hikidashi server is already running, start `hikidashi serve` and hand you the one-time login URL if not, push the file, and return the browser URL. `hikidashi mcp` resolves the server configuration on each tool call, so the agent does not need to restart after starting the server.
+
+The registered MCP server and the skill start hikidashi through `npx`, pinned to the version you ran. To update, run `npx @akchan/hikidashi@latest setup`.
+
+The commands below are written as `hikidashi <command>`. To type them that way, install the package globally with `npm install -g @akchan/hikidashi`, and run `hikidashi setup` again if you want the MCP server to use the installed copy. Otherwise, use `npx @akchan/hikidashi <command>`.
 
 ### `hikidashi setup` options
 
@@ -59,7 +61,7 @@ hikidashi setup --uninstall                          # Remove hikidashi MCP entr
 | `claude-desktop` | Claude Desktop | `claude_desktop_config.json` | — |
 | `agy` | Antigravity CLI, App, IDE | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/skills/hikidashi/SKILL.md` |
 
-For GUI apps such as Claude Desktop and Antigravity App, `hikidashi setup` writes the absolute path to `node` and the CLI entry point so apps that do not inherit shell `PATH` managers (nvm, mise, Homebrew) still launch cleanly.
+For GUI apps such as Claude Desktop and Antigravity App, `hikidashi setup` writes the absolute path to `node` and to the script it runs (the CLI entry point, or `npx` when you ran setup through `npx`) so apps that do not inherit shell `PATH` managers (nvm, mise, Homebrew) still launch cleanly.
 
 ## Option 1: Run the local server and MCP server yourself
 
@@ -67,23 +69,23 @@ If you prefer managing the local server and MCP configuration manually (for exam
 
 1. Start the local server (listens on `127.0.0.1:4177` by default and stores data in `~/.local/share/hikidashi/documents.db`):
    ```bash
-   npm run hikidashi -- serve --port 4177 --retention 60
+   hikidashi serve --port 4177 --retention 60
    ```
    Click the printed one-time sign-in URL to authenticate your browser (it opens the document list and keeps your browser signed in for 90 days).
 2. Push a document from the CLI directly, or register `hikidashi mcp` in your client. Both automatically connect to the running local server without needing `hikidashi login`:
    ```bash
-   npm run hikidashi -- push report.md --actor claude-code
+   hikidashi push report.md --actor claude-code
    ```
 
-Manual MCP configuration examples (replace `/path/to/hikidashi` and `/absolute/path/to/node`):
+Manual MCP configuration examples (for a global install; replace `/absolute/path/to/node` and `/path/to/node_modules`, which `npm root -g` prints):
 
 - Claude Code CLI:
   ```bash
-  claude mcp add hikidashi -- node /path/to/hikidashi/packages/cli/src/main.ts mcp
+  claude mcp add hikidashi -- node /path/to/node_modules/@akchan/hikidashi/dist/main.js mcp
   ```
 - Codex CLI and Codex Desktop:
   ```bash
-  codex mcp add hikidashi -- node /path/to/hikidashi/packages/cli/src/main.ts mcp
+  codex mcp add hikidashi -- node /path/to/node_modules/@akchan/hikidashi/dist/main.js mcp
   ```
 - Antigravity CLI, App, and IDE (`~/.gemini/config/mcp_config.json`):
   ```json
@@ -91,7 +93,7 @@ Manual MCP configuration examples (replace `/path/to/hikidashi` and `/absolute/p
     "mcpServers": {
       "hikidashi": {
         "command": "/absolute/path/to/node",
-        "args": ["/path/to/hikidashi/packages/cli/src/main.ts", "mcp"]
+        "args": ["/path/to/node_modules/@akchan/hikidashi/dist/main.js", "mcp"]
       }
     }
   }
@@ -103,7 +105,7 @@ Manual MCP configuration examples (replace `/path/to/hikidashi` and `/absolute/p
       "hikidashi": {
         "command": "/absolute/path/to/node",
         "args": [
-          "/path/to/hikidashi/packages/cli/src/main.ts",
+          "/path/to/node_modules/@akchan/hikidashi/dist/main.js",
           "mcp",
           "--root",
           "/path/to/your/documents"
@@ -119,11 +121,11 @@ Pass `--root <folder>` (repeatable) to restrict which folders `push_file` and `a
 
 Deploy hikidashi to Cloudflare Workers when you want to review documents across remote machines, or connect desktop and web apps without running Node.js locally.
 
-1. Deploy `packages/server` with the Cloudflare CLI (`cf`, configured in `packages/server/cloudflare.config.ts`) and protect the hostname with Cloudflare Access (with Managed OAuth and Device Authorization enabled).
+1. Deploy `packages/server` with the Cloudflare CLI (`cf`, configured in `packages/server/cloudflare.config.ts`) and protect the hostname with Cloudflare Access (with Managed OAuth and Device Authorization enabled). Restrict the Access policy to your own account; you can also set `HIKIDASHI_ALLOWED_EMAIL` when deploying as an optional server-side email check, and `HIKIDASHI_NO_CDN=1` (or `--no-cdn` on `hikidashi serve`) to block external CDN scripts, styles, and fonts inside HTML documents.
 2. Connect clients to `https://<your-worker-url>/mcp` (Streamable HTTP with OAuth; includes `push_document` alongside the core review tools):
    - Claude Desktop and claude.ai: add `https://<your-worker-url>/mcp` under Settings > Connectors and complete OAuth sign-in.
    - Antigravity App: open Plugins > Installed > MCP Servers > Add > Add MCP server > `+ Custom`, enter `https://<your-worker-url>/mcp`, and authenticate.
-   - CLI clients (`codex`, `claude-code`, `agy`): run `npm run hikidashi -- setup --remote https://<your-worker-url>`, or add the URL directly with `claude mcp add --transport http` / `codex mcp add --url`.
+   - CLI clients (`codex`, `claude-code`, `agy`): run `hikidashi setup --remote https://<your-worker-url>`, or add the URL directly with `claude mcp add --transport http` / `codex mcp add --url`.
 3. On remote servers where you also want `hikidashi push` and `push_file` for local images and CSS, sign in with `hikidashi login https://<your-worker-url>`.
 
 ## CLI reference
@@ -154,11 +156,22 @@ Documents expire 60 days after their last update by default. With `hikidashi ser
 
 ## Development
 
+To run hikidashi from a clone, install the dependencies, build the local UI bundle, and pass commands after `--`:
+
+```bash
+npm install
+npm run build:local
+npm run hikidashi -- setup
+```
+
+Other scripts:
+
 ```bash
 npm run dev       # Start the Cloudflare Worker dev server via cf dev
 npm test          # Run unit and integration tests (core, CLI, Worker, local SQLite)
 npm run check     # Check SBOM/licenses, formatting, linting, and TypeScript types
 npm run sbom      # Regenerate sbom.cdx.json after dependency changes
+npm run build:npm # Build the npm package into dist/npm
 npm run pages     # Build the static GitHub Pages site from README.md into _site/
 ```
 
@@ -172,3 +185,7 @@ npm run build:local && npm run e2e:local -w @hikidashi/server
 ## Contributing
 
 If you would like to contribute, please open an issue first to discuss what you want to change, then submit a pull request linked to that issue.
+
+## License
+
+[MIT](https://github.com/akchan/hikidashi/blob/main/LICENSE)
