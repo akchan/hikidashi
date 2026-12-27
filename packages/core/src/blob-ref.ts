@@ -73,7 +73,8 @@ export function findBlobRefs(
 	});
 }
 
-const EMBEDDED = /hikidashi-blob:[0-9a-f]{64},([\w.+\-/;=]+),|data:([\w.+-]+\/[\w.+-]+)[^,"')\s]*;base64,[A-Za-z0-9+/=]+/g;
+const EMBEDDED =
+	/hikidashi-blob:[0-9a-f]{64},([\w.+\-/;=]+),|data:([\w.+-]+\/[\w.+-]+)(?:;[\w.+-]+=[\w.+-]+)*;base64,[A-Za-z0-9+/=]+/g;
 
 /** Replaces references and data URIs, which mean nothing to a reader */
 export const shortenEmbedded = (text: string): string =>
