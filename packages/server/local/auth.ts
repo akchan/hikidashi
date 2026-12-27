@@ -49,7 +49,11 @@ export class LocalAuth {
 	login(request: Request): Response {
 		const code = new URL(request.url).searchParams.get("code") ?? "";
 		const expected = this.#code;
-		if (!expected || expected.expiresAt <= Date.now() || hashOf(code) !== expected.hash) {
+		if (
+			!expected ||
+			expected.expiresAt <= Date.now() ||
+			!timingSafeEqual(Buffer.from(hashOf(code)), Buffer.from(expected.hash))
+		) {
 			return loginPage(request, "used");
 		}
 		this.#code = undefined;
