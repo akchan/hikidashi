@@ -28,7 +28,14 @@
 					"value": "true"
 				}
 			],
-			"externalReferences": []
+			"externalReferences": [],
+			"licenses": [
+				{
+					"license": {
+						"id": "MIT"
+					}
+				}
+			]
 		}
 	},
 	"components": [
