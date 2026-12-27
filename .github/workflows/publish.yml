@@ -55,5 +55,6 @@ jobs:
         with:
           name: npm-package
           path: package
-      - run: npm stage publish
+      # Ignore lifecycle scripts, in case something in the build added them to package.json
+      - run: npm stage publish --ignore-scripts
         working-directory: package
