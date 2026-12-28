@@ -41,7 +41,7 @@ export function Tools(props: {
 			)}
 			{onHideChanges && (
 				<button type="button" className={`${tool} underline`} onClick={onHideChanges}>
-					{t("差分を非表示にする", "Hide changes")}
+					{t("差分を非表示", "Hide changes")}
 				</button>
 			)}
 			<button

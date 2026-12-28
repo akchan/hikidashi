@@ -1671,7 +1671,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		// Showing the changes must not change the content
 		assert.equal((await detail(id)).document.latestVersion, 2);
 
-		await page.getByRole("button", { name: "差分を非表示にする", exact: true }).click();
+		await page.getByRole("button", { name: "差分を非表示", exact: true }).click();
 		await until(async () => (await removed.count()) + (await added.count()) === 0, "差分の消去");
 		await page.locator(".md-ins").waitFor();
 
@@ -1698,7 +1698,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 			const box = await button.boundingBox();
 			assert.ok(box && box.x >= 50 && box.x + box.width <= 360, JSON.stringify(box));
 		}
-		await page.getByRole("button", { name: "差分を非表示にする", exact: true }).click();
+		await page.getByRole("button", { name: "差分を非表示", exact: true }).click();
 		await page.waitForURL(`${URL_}/d/${id}?v=2`);
 		await page.close();
 	});

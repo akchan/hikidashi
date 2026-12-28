@@ -136,7 +136,7 @@ function VersionItem({
 						: previous === undefined
 							? t("表示中", "Shown")
 							: isCompared
-								? t("本文の差分を非表示にする", "Hide in the document")
+								? t("本文の差分を非表示", "Hide in the document")
 								: t("本文に差分を表示", "Show in the document")}
 				</button>
 			</div>
