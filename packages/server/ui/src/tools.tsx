@@ -25,7 +25,7 @@ export function Tools(props: {
 		<div
 			role="toolbar"
 			aria-label={t("この文書の操作", "Document tools")}
-			className="flex items-center gap-0.5 rounded-field border border-base-300 bg-base-100 px-1 text-xs shadow-sm"
+			className="flex max-w-full flex-wrap items-center justify-end gap-x-0.5 rounded-field border border-base-300 bg-base-100 px-1 text-xs whitespace-nowrap shadow-sm"
 		>
 			{onLatest ? (
 				<>
@@ -41,7 +41,7 @@ export function Tools(props: {
 			)}
 			{onHideChanges && (
 				<button type="button" className={`${tool} underline`} onClick={onHideChanges}>
-					{t("差分を隠す", "Hide changes")}
+					{t("差分を非表示にする", "Hide changes")}
 				</button>
 			)}
 			<button

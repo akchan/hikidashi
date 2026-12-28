@@ -1671,7 +1671,7 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		// Showing the changes must not change the content
 		assert.equal((await detail(id)).document.latestVersion, 2);
 
-		await page.getByRole("button", { name: "差分を隠す", exact: true }).click();
+		await page.getByRole("button", { name: "差分を非表示にする", exact: true }).click();
 		await until(async () => (await removed.count()) + (await added.count()) === 0, "差分の消去");
 		await page.locator(".md-ins").waitFor();
 
@@ -1681,6 +1681,25 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await history("この版を見る");
 		await until(async () => (await removed.count()) >= 3, "最新の版の差分");
 		assert.equal(await page.getByText("版1を見ています").count(), 0);
+		await page.close();
+	});
+
+	test("幅360pxで以前の版の差分を出しても、右上の操作は画面に収まる", async () => {
+		const { file, id, url } = await create("narrow.md", "# 題\n\n一。\n");
+		for (const text of ["二。", "三。"]) {
+			await writeFile(file, `# 題\n\n${text}\n`);
+			assert.equal((await cli("push", file)).code, 0);
+		}
+		const page = await open(`${url}?v=2&changes=1`, { width: 360, height: 640 });
+		await page.locator(".md-gone").waitFor();
+		const buttons = page.getByRole("toolbar").getByRole("button");
+		assert.equal(await buttons.count(), 3);
+		for (const button of await buttons.all()) {
+			const box = await button.boundingBox();
+			assert.ok(box && box.x >= 50 && box.x + box.width <= 360, JSON.stringify(box));
+		}
+		await page.getByRole("button", { name: "差分を非表示にする", exact: true }).click();
+		await page.waitForURL(`${URL_}/d/${id}?v=2`);
 		await page.close();
 	});
 
