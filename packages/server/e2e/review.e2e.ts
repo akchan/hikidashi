@@ -364,8 +364,8 @@ describe("レビュー", { concurrency: 5 }, () => {
 						!document.querySelector("ins") &&
 						document.body?.innerText.includes("新しい文") &&
 						scrollY > 0 &&
-						// An approved proposal remains as a change in the color of the AI that made it
-						CSS.highlights.get("hk-2")?.size === 1,
+						// An approved proposal needs no more decisions, so it is not highlighted
+						[...CSS.highlights.values()].every(({ size }) => size === 0),
 				)
 				.catch(() => false);
 			return done ? f : undefined;
@@ -1635,6 +1635,72 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 			return getSelection()?.toString();
 		});
 		assert.equal(selected?.trim(), "新しい文。");
+		await page.close();
+	});
+
+	test("反映済みの変更は初めは目立たせず、履歴から本文に差分を出せる", async () => {
+		const table = (value: string) => `| 名 | 値 |\n|---|---|\n| 甲 | ${value} |\n`;
+		const { file, id, url } = await create(
+			"shown.md",
+			`# 題\n\n値は34件でした。\n\n消える段落。\n\n${table("古い値")}`,
+		);
+		await writeFile(file, `# 題\n\n値は33件でした。\n\n${table("新しい値")}`);
+		assert.equal((await cli("push", file)).code, 0);
+		const edit = { before: "でした", after: "です" };
+		await api(`/api/documents/${id}/proposals`, { edit, reason: "言い切る" });
+		const page = await open(url);
+		// Only the proposal needs a decision
+		await page.locator(".md-ins").waitFor();
+		const removed = page.locator(".md-gone");
+		const added = page.locator(".md-mark");
+		assert.equal(await removed.count(), 0);
+		assert.equal(await added.count(), 0);
+
+		const history = async (name: string): Promise<void> => {
+			await page.getByRole("button", { name: /^履歴/ }).click();
+			await page.getByRole("dialog").getByRole("button", { name }).click();
+		};
+		await history("本文に差分を表示");
+		await until(async () => (await removed.count()) >= 3, "消えた文章の表示");
+		const gone = (await removed.allTextContents()).join("");
+		assert.match(gone, /34/);
+		assert.match(gone, /消える段落。/);
+		assert.match(gone, /古/);
+		assert.match((await added.allTextContents()).join(""), /33/);
+		await page.locator(".md-table .md-gone").first().waitFor();
+		// Showing the changes must not change the content
+		assert.equal((await detail(id)).document.latestVersion, 2);
+
+		await page.getByRole("button", { name: "差分を隠す", exact: true }).click();
+		await until(async () => (await removed.count()) + (await added.count()) === 0, "差分の消去");
+		await page.locator(".md-ins").waitFor();
+
+		await history("この版を見る");
+		await page.getByText("版1を見ています").waitFor();
+		assert.equal(await removed.count(), 0);
+		await history("この版を見る");
+		await until(async () => (await removed.count()) >= 3, "最新の版の差分");
+		assert.equal(await page.getByText("版1を見ています").count(), 0);
+		await page.close();
+	});
+
+	test("HTMLでも、履歴から選んだ版の変更を本文に示し、カードで変更前後を見られる", async () => {
+		const { file, url } = await create("shown.html", "<h1>題</h1><p>古い文。</p>");
+		await writeFile(file, "<h1>題</h1><p>新しい文。</p>");
+		assert.equal((await cli("push", file)).code, 0);
+		const page = await open(url);
+		const frame = await frameWith(page, "p");
+		const marked = () =>
+			frame.evaluate(() =>
+				[...CSS.highlights].flatMap(([, ranges]) => [...ranges].map(String)).join(""),
+			);
+		await sleep(500);
+		assert.equal(await marked(), "");
+		await page.getByRole("button", { name: /^履歴/ }).click();
+		await page.getByRole("button", { name: "本文に差分を表示" }).click();
+		await until(async () => (await marked()).includes("新し"), "変更の表示");
+		await frame.locator("p").click({ position: { x: 8, y: 8 } });
+		await page.getByText("変更前：").first().waitFor();
 		await page.close();
 	});
 

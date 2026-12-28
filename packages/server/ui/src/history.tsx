@@ -22,10 +22,13 @@ export function History({
 	changes,
 	showChanges,
 	onShowChanges,
+	comparing,
 	onClose,
 }: {
 	detail: DocumentDetail;
 	shown: number;
+	/** Whether the content shows what the version on the screen changed */
+	comparing: boolean;
 	/** Number of highlighted changes: those of the last push by an AI, and those made after it */
 	changes: number;
 	showChanges: boolean;
@@ -61,6 +64,7 @@ export function History({
 						detail={detail}
 						version={v}
 						shown={shown}
+						comparing={comparing}
 						onClose={onClose}
 					/>
 				))}
@@ -78,20 +82,20 @@ function VersionItem({
 	detail,
 	version: v,
 	shown,
+	comparing,
 	onClose,
 }: {
 	detail: DocumentDetail;
 	version: VersionSummary;
 	shown: number;
+	comparing: boolean;
 	onClose: () => void;
 }) {
 	const { id, latestVersion } = detail.document;
 	const [open, setOpen] = useState(false);
-	// Some numbers are missing, because the automatic saves are put together into one version
-	const previous = detail.versions
-		.map(({ version }) => version)
-		.filter((version) => version < v.version)
-		.sort((a, b) => b - a)[0];
+	const previous = previousOf(detail, v.version);
+	const isShown = v.version === shown;
+	const isCompared = isShown && comparing;
 	return (
 		<li className="py-3">
 			<div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
@@ -120,13 +124,20 @@ function VersionItem({
 				<button
 					type="button"
 					className="btn btn-xs font-normal"
-					disabled={v.version === shown}
+					disabled={isShown && previous === undefined}
 					onClick={() => {
-						navigate(routePath(id, v.version === latestVersion ? undefined : v.version));
+						const version = v.version === latestVersion ? undefined : v.version;
+						navigate(routePath(id, version, previous !== undefined && !isCompared));
 						onClose();
 					}}
 				>
-					{v.version === shown ? t("表示中", "Shown") : t("この版を見る", "View")}
+					{!isShown
+						? t("この版を見る", "View")
+						: previous === undefined
+							? t("表示中", "Shown")
+							: isCompared
+								? t("本文の差分を隠す", "Hide in the document")
+								: t("本文に差分を表示", "Show in the document")}
 				</button>
 			</div>
 			{open && previous !== undefined && (
@@ -135,6 +146,16 @@ function VersionItem({
 		</li>
 	);
 }
+
+/**
+ * The version before the given one. Some numbers are missing, because the automatic saves are put
+ * together into one version
+ */
+export const previousOf = (detail: DocumentDetail, version: number): number | undefined =>
+	detail.versions
+		.map((v) => v.version)
+		.filter((v) => v < version)
+		.sort((a, b) => b - a)[0];
 
 const isSame = (a: LoadedVersion, b: LoadedVersion): boolean => {
 	const key = ({ assets }: LoadedVersion): string =>

@@ -96,6 +96,7 @@ export type MarkdownItem = {
 	kind: Mark["kind"];
 	/** A comment without one is on the whole document */
 	anchor?: Anchor;
+	/** For a change, the edit that would undo it. Its text is shown as removed */
 	edit?: Edit;
 	/** The image that a proposal would replace */
 	image?: string;
@@ -578,6 +579,11 @@ export default function MarkdownEditor(props: Props) {
 				const at = locateEdit(base, item.edit);
 				if ("matches" in at) return [];
 				const { before: old, after, split } = item.edit;
+				if (kind === "change") {
+					const from = changes.mapPos(at.start, 1);
+					const to = Math.max(from, changes.mapPos(at.end, -1));
+					return [{ ...mark, from, to, removed: after }];
+				}
 				return separateRegions(old, after, split).map((r) => {
 					const from = changes.mapPos(at.start + r.start, 1);
 					const to = Math.max(from, changes.mapPos(at.start + r.end, -1));

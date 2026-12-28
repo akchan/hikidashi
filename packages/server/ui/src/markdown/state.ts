@@ -165,6 +165,10 @@ export function decorations(images: () => ImageSource, events: TableEvents) {
 				const spec = { class: markClass(mark), attributes: markAttributes(mark) };
 				out.push(Decoration.mark(spec).range(mark.from, mark.to));
 			}
+			if (mark.removed) {
+				const widget = new Deletion(mark.removed, mark);
+				out.push(Decoration.widget({ widget, side: -1 }).range(mark.from));
+			}
 			if (mark.kind === "proposal" && mark.after) {
 				const math = blocks.find((b) => b.from === mark.to || b.to === mark.to);
 				const isWhole = mark.from < mark.to && /^\s*\$\$/.test(mark.after);

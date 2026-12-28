@@ -1,5 +1,7 @@
 import {
 	commonEnds,
+	makeEdit,
+	separateRegions,
 	type Anchor,
 	type DocumentDetail,
 	type DocumentFormat,
@@ -16,6 +18,11 @@ export type Change = {
 	before: string;
 	after: string;
 	anchor: Anchor;
+	/**
+	 * Turns the new text back into the old one. Given only for a part of a Markdown source, where the
+	 * old text can be shown next to the new one
+	 */
+	revert?: Edit;
 };
 type Pair = { before: string; after: string; previous: string; next: string };
 
@@ -105,6 +112,53 @@ export async function changesOf(
 				before: edit.before,
 				after: edit.after,
 				anchor: anchorOf(await pairOf(edit, format)),
+			});
+		}
+	}
+	return changes;
+}
+
+/** What one version changed from the version before it */
+export async function changesIn(
+	detail: DocumentDetail,
+	previous: number,
+	version: number,
+	load: (version: number) => Promise<string>,
+): Promise<Change[]> {
+	const found = detail.versions.find((v) => v.version === version);
+	if (!found) return [];
+	const { format } = detail.document;
+	// Show an approved proposal as a change by the AI that proposed it
+	const proposal = detail.proposals.find((p) => p.resultVersion === version);
+	const by = {
+		author: proposal?.author ?? found.actor,
+		mine: proposal?.mine ?? found.kind !== "push",
+	};
+	const idOf = (i: number): string => `change-${version}-${i}`;
+	const [old, now] = await Promise.all([load(previous), load(version)]);
+	if (format === "html")
+		return (await compare(old, now, format)).map((pair, i) => ({
+			...by,
+			id: idOf(i),
+			before: pair.before,
+			after: pair.after,
+			anchor: anchorOf(pair),
+		}));
+	const { difference, hunks } = await import("./markdown/difference.ts");
+	const lines = difference(old, now);
+	const changes: Change[] = [];
+	for (const hunk of hunks({ base: old, changes: lines }, now)) {
+		const start = lines.mapPos(hunk.from, -1);
+		// Mark whole words, in the same way as in a proposal
+		for (const r of separateRegions(hunk.before, hunk.after)) {
+			const [before, after] = [hunk.before.slice(r.start, r.end), hunk.after.slice(r.from, r.to)];
+			changes.push({
+				...by,
+				id: idOf(changes.length),
+				before,
+				after,
+				anchor: { quote: after, prefix: "", suffix: "" },
+				revert: makeEdit(now, start + r.from, start + r.to, before),
 			});
 		}
 	}

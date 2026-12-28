@@ -18,7 +18,7 @@ import {
 	versionQuery,
 	type LoadedVersion,
 } from "./api.ts";
-import { changesOf, type Change } from "./changes.ts";
+import { changesIn, changesOf, type Change } from "./changes.ts";
 import {
 	blockIn,
 	editImage,
@@ -38,7 +38,7 @@ import {
 } from "./drafts.ts";
 import type { Box, Caret, FrameItem, FrameMode, ImageTarget } from "./frame-agent.ts";
 import { CommentButton, CommentPanel, type Listed } from "./comment-panel.tsx";
-import { History } from "./history.tsx";
+import { History, previousOf } from "./history.tsx";
 import { count, elementName, t, titleOf } from "./i18n.ts";
 import { paperLook, type Look } from "./look.ts";
 import type { MarkdownHandle, MarkdownItem } from "./markdown/editor.tsx";
@@ -68,6 +68,8 @@ type Props = {
 	version: number | undefined;
 	/** A document with unsaved edits is kept while another document is being viewed */
 	visible: boolean;
+	/** Whether to show in the content what the version changed */
+	comparing: boolean;
 	isOffline: boolean;
 	onDirty: (dirty: Dirty | undefined) => void;
 	/** Called with the colors of the document while it is visible */
@@ -152,6 +154,7 @@ function Review({
 	detail,
 	version,
 	visible,
+	comparing,
 	isOffline,
 	onDirty,
 	onLook,
@@ -187,7 +190,11 @@ function Review({
 	const [placement, setPlacement] = useState<Placement>({ boxes: {}, contentRight: 0 });
 	const [showHistory, setShowHistory] = useState(false);
 	const isPanelOpen = useSide() === "comments";
-	const [showChanges, setShowChanges] = useState(true);
+	/**
+	 * Whether to highlight changes that are already in the content. Off at first, so that only what
+	 * needs a decision stands out
+	 */
+	const [showChanges, setShowChanges] = useState(false);
 	const [newAnchor, setNewAnchor] = useState<Anchor>();
 	const batches = useRef(0);
 	/** Proposals opened together from the selected range */
@@ -319,21 +326,33 @@ function Review({
 	const isCurrent = loaded?.version === latestVersion;
 	const newStale = isCurrent ? [...stale].filter((key) => !knownStale.has(key)).length : 0;
 
+	const loadContent = async (v: number): Promise<string> =>
+		(await queryClient.fetchQuery(versionQuery(id, v))).content;
 	const { data: changes = NO_CHANGES } = useQuery({
 		queryKey: ["changes", id, shown],
 		staleTime: Number.POSITIVE_INFINITY,
 		// Do not remove the highlights for a moment after every save
 		placeholderData: (previous) => previous,
-		queryFn: () =>
-			changesOf(
-				detail,
-				shown,
-				async (v) => (await queryClient.fetchQuery(versionQuery(id, v))).content,
-			),
+		queryFn: () => changesOf(detail, shown, loadContent),
 	});
+	const compared = previousOf(detail, shown);
+	const isComparing = comparing && compared !== undefined;
+	const comparison = useQuery({
+		queryKey: ["comparison", id, compared, shown],
+		enabled: isComparing,
+		staleTime: Number.POSITIVE_INFINITY,
+		placeholderData: (previous) => previous,
+		queryFn: () =>
+			compared === undefined ? NO_CHANGES : changesIn(detail, compared, shown, loadContent),
+	});
+	const stopComparing = (): void => navigate(routePath(id, version));
 	/** Without a push, all of the text is the user's, so only what the AIs changed is highlighted */
 	const hasPush = detail.versions.some((v) => v.kind === "push" && v.version <= shown);
-	const visibleChanges = showChanges ? changes : NO_CHANGES;
+	const visibleChanges = isComparing
+		? (comparison.data ?? NO_CHANGES)
+		: showChanges
+			? changes
+			: NO_CHANGES;
 
 	const notes = useMemo((): Note[] => {
 		const list: Note[] = [
@@ -393,9 +412,10 @@ function Review({
 					return [{ id: key, color: ME, kind: "comment", anchor: note.anchor }];
 				if (note.kind === "batch") return [];
 				if (note.kind === "change") {
-					const { author, mine, anchor, before } = note.change;
+					const { author, mine, anchor, before, revert } = note.change;
+					const color = colorOf(people, author, mine);
 					return [
-						{ id: key, color: colorOf(people, author, mine), kind: "change", anchor, before },
+						{ id: key, color, kind: "change", anchor, before, ...(revert ? { edit: revert } : {}) },
 					];
 				}
 				if (note.kind === "comment") {
@@ -1199,7 +1219,7 @@ function Review({
 							title={titleOf(doc)}
 							mode={mode}
 							suggesting={isSuggesting}
-							showEdits={showChanges || isSuggesting}
+							showEdits={showChanges || isComparing || isSuggesting}
 							items={items}
 							proposals={pendingIds}
 							active={active}
@@ -1215,7 +1235,7 @@ function Review({
 								ref={editor}
 								content={loaded.content}
 								version={loaded.version}
-								showEdits={isSuggesting || (showChanges && hasPush)}
+								showEdits={isSuggesting || isComparing || (showChanges && hasPush)}
 								readOnly={readOnly || work === "view"}
 								canComment={!readOnly}
 								suggesting={isSuggesting}
@@ -1265,6 +1285,7 @@ function Review({
 									latest={latestVersion}
 									onLatest={readOnly ? () => navigate(routePath(id)) : undefined}
 									onHistory={() => setShowHistory(true)}
+									onHideChanges={isComparing ? stopComparing : undefined}
 								>
 									<ModePicker mode={work} onChange={changeMode} />
 									{isHtml ? (
@@ -1329,6 +1350,14 @@ function Review({
 								</button>
 							</Message>
 						)}
+						{isComparing && comparison.data?.length === 0 && (
+							<Message live>
+								{t(
+									`版${shown}では、文章は変わっていません。`,
+									`Version ${shown} did not change the text.`,
+								)}
+							</Message>
+						)}
 						{notice && <Message live>{notice}</Message>}
 						{done && (
 							<Message live>
@@ -1376,8 +1405,12 @@ function Review({
 					detail={detail}
 					shown={shown}
 					changes={changes.length}
-					showChanges={showChanges}
-					onShowChanges={setShowChanges}
+					comparing={isComparing}
+					showChanges={showChanges && !isComparing}
+					onShowChanges={(show) => {
+						setShowChanges(show);
+						if (isComparing) stopComparing();
+					}}
 					onClose={() => setShowHistory(false)}
 				/>
 			)}

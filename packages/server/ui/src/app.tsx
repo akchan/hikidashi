@@ -63,6 +63,7 @@ export function App() {
 					key={id}
 					id={id}
 					visible={id === route.id && isLatest}
+					comparing={id === route.id && isLatest && route.changes}
 					isOffline={isOffline}
 					onDirty={markDirty}
 					onLook={keepLook}
@@ -74,6 +75,7 @@ export function App() {
 					id={route.id}
 					version={route.version}
 					visible
+					comparing={route.changes}
 					isOffline={isOffline}
 					onDirty={ignore}
 					onLook={keepLook}
@@ -99,12 +101,14 @@ const ignore = (): void => undefined;
 function OpenDocument({
 	id,
 	visible,
+	comparing,
 	isOffline,
 	onDirty,
 	onLook,
 }: {
 	id: string;
 	visible: boolean;
+	comparing: boolean;
 	isOffline: boolean;
 	onDirty: (id: string, dirty: Dirty | undefined) => void;
 	onLook: (id: string, look: Look) => void;
@@ -115,6 +119,7 @@ function OpenDocument({
 			id={id}
 			version={undefined}
 			visible={visible}
+			comparing={comparing}
 			isOffline={isOffline}
 			onDirty={report}
 			onLook={onLook}

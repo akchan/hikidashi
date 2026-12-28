@@ -27,6 +27,8 @@ export type Mark = Range & {
 	after?: string;
 	/** The text in the previous version */
 	before?: string;
+	/** The part of the previous text to show, struck through, in front of the new one */
+	removed?: string;
 };
 export type ImageSource = (ref: string) => string | undefined;
 
@@ -105,10 +107,18 @@ function renderInline(
 				element.append(insertion(mark, images));
 		}
 	};
-	if (range.from === range.to) insertAfter(range.from);
+	const insertRemoved = (at: number): void => {
+		for (const mark of over)
+			if (mark.removed && mark.from === at) element.append(deletion(mark.removed, mark));
+	};
+	if (range.from === range.to) {
+		insertRemoved(range.from);
+		insertAfter(range.from);
+	}
 	for (let i = 0; i + 1 < points.length; i++) {
 		const [from = 0, to = 0] = [points[i], points[i + 1]];
 		if (i === 0) insertAfter(from);
+		insertRemoved(from);
 		const covering = inside.filter((s) => s.from <= from && s.to >= to);
 		const special = covering.find(
 			(s) => s.kind === "math" || s.kind === "image" || s.kind === "task",
@@ -140,6 +150,7 @@ function renderInline(
 		}
 		insertAfter(to);
 	}
+	if (range.from < range.to) insertRemoved(range.to);
 }
 /** Where the pointer is being pressed on a table */
 let pressed: { x: number; y: number } | undefined;
@@ -180,6 +191,16 @@ function insertion(mark: Mark, images: ImageSource): HTMLElement {
 	return element;
 }
 
+/** Text that is no longer in the content. Line breaks are shown with a sign */
+function deletion(text: string, mark?: Mark): HTMLElement {
+	const element = document.createElement("del");
+	element.className = "md-del md-gone";
+	element.style.setProperty("--who", COLORS[mark?.color ?? ME] ?? "");
+	if (mark) element.dataset["item"] = mark.id;
+	element.textContent = text.replace(/\n(?=[\s\S])/g, "↵\n").replace(/\n$/, "↵");
+	return element;
+}
+
 abstract class SignedWidget extends WidgetType {
 	abstract readonly signature: string;
 	override eq(other: SignedWidget): boolean {
@@ -217,19 +238,23 @@ export class Insertion extends SignedWidget {
 	}
 }
 
-/** Text deleted in suggestion mode. Shown with a strikethrough until it is recorded */
+/**
+ * Text deleted in suggestion mode, shown with a strikethrough until it is recorded, or text that a
+ * version removed
+ */
 export class Deletion extends SignedWidget {
 	readonly signature: string;
-	constructor(text: string) {
+	private readonly text: string;
+	private readonly mark: Mark | undefined;
+	/** mark is given for the text that a version removed */
+	constructor(text: string, mark?: Mark) {
 		super();
-		this.signature = text.replace(/\n(?=[\s\S])/g, "↵\n").replace(/\n$/, "↵");
+		this.text = text;
+		this.mark = mark;
+		this.signature = JSON.stringify([text, mark?.id, mark?.color]);
 	}
 	toDOM(): HTMLElement {
-		const element = document.createElement("del");
-		element.className = "md-del md-gone";
-		element.style.setProperty("--who", COLORS[ME] ?? "");
-		element.textContent = this.signature;
-		return element;
+		return deletion(this.text, this.mark);
 	}
 	override ignoreEvent(): boolean {
 		return false;
@@ -561,6 +586,12 @@ export class TableWidget extends SignedWidget {
 		// below the table
 		const cells = table.rows.flat();
 		for (const mark of this.marks) {
+			if (mark.removed && !cells.some((c) => c.from <= mark.from && mark.from <= c.to)) {
+				const removed = deletion(mark.removed, mark);
+				removed.classList.add("md-ins-block");
+				if (mark.from <= table.from) wrap.prepend(removed);
+				else wrap.append(removed);
+			}
 			if (mark.kind !== "proposal" || !mark.after) continue;
 			if (cells.some((c) => c.from <= mark.to && mark.to <= c.to)) continue;
 			const added = insertion(mark, this.images);

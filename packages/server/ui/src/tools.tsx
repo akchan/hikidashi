@@ -16,9 +16,11 @@ export function Tools(props: {
 	onLatest: (() => void) | undefined;
 	latest: number;
 	onHistory: () => void;
+	/** Passed only while the content shows what the version changed */
+	onHideChanges: (() => void) | undefined;
 	children: ReactNode;
 }) {
-	const { onLatest } = props;
+	const { onLatest, onHideChanges } = props;
 	return (
 		<div
 			role="toolbar"
@@ -36,6 +38,11 @@ export function Tools(props: {
 				</>
 			) : (
 				props.children
+			)}
+			{onHideChanges && (
+				<button type="button" className={`${tool} underline`} onClick={onHideChanges}>
+					{t("差分を隠す", "Hide changes")}
+				</button>
 			)}
 			<button
 				type="button"
