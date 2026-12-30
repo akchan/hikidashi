@@ -2384,6 +2384,69 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.close();
 	});
 
+	test("一覧の項目と本文の対象を曲線で結び、スクロールにも付いて動く", async () => {
+		const text = Array.from({ length: 60 }, (_, i) => `段落${i}の文です。`).join("\n\n");
+		for (const [name, content] of [
+			["line.html", `<h1>題</h1>${LONG}`],
+			["line.md", `# 題\n\n${text}\n`],
+		] as const) {
+			const { id, url } = await create(name, content);
+			for (const quote of ["段落2の文", "段落4の文", "段落55の文"])
+				await api(`/api/documents/${id}/comments`, {
+					body: `${quote}への指摘`,
+					anchor: { quote, prefix: "", suffix: "" },
+				});
+			const page = await open(url);
+			await page.getByRole("button", { name: "未処理 3" }).click();
+			const items = page.locator("[data-note]");
+			const lines = page.getByTestId("connectors").locator("path");
+			/** Both ends of the line, or undefined if it is not drawn */
+			const ends = (index: number) =>
+				lines.nth(index).evaluate((path: SVGPathElement) => {
+					const length = path.getTotalLength();
+					if (length === 0) return undefined;
+					const [from, to] = [path.getPointAtLength(0), path.getPointAtLength(length)];
+					const { left, top } = path.ownerSVGElement?.getBoundingClientRect() ?? new DOMRect();
+					return { from: from.y + top, to: { x: to.x + left, y: to.y + top } };
+				});
+			const isAtStamp = async (index: number): Promise<boolean> => {
+				const line = await ends(index);
+				const stamp = await items.nth(index).locator("[data-stamp]").first().boundingBox();
+				return (
+					line !== undefined &&
+					stamp !== null &&
+					Math.abs(line.to.y - stamp.y - stamp.height / 2) < 2 &&
+					Math.abs(line.to.x - stamp.x) < 6
+				);
+			};
+			await until(async () => (await isAtStamp(0)) && (await isAtStamp(1)), "項目との接続");
+			assert.equal(await ends(2), undefined);
+			const isAtTarget = async (index: number, quote: string): Promise<boolean> => {
+				const target = name.endsWith(".md")
+					? page.locator(".cm-line", { hasText: quote })
+					: (await frameWith(page, "h1")).locator("p", { hasText: quote });
+				const box = await target.boundingBox();
+				const line = await ends(index);
+				if (!box || !line) return false;
+				return line.from > box.y && line.from < box.y + box.height + 4;
+			};
+			await until(() => isAtTarget(1, "段落4の文"), "対象との接続");
+			await page.mouse.move(300, 400);
+			await page.mouse.wheel(0, 60);
+			await until(
+				async () => (await isAtTarget(1, "段落4の文")) && (await isAtStamp(1)),
+				"スクロール後の接続",
+			);
+			await items.nth(2).click();
+			await until(
+				async () => (await isAtTarget(2, "段落55の文")) && (await isAtStamp(2)),
+				"選んだ項目の接続",
+			);
+			assert.equal(await ends(0), undefined);
+			await page.close();
+		}
+	});
+
 	test("右上のボタンでコメントの一覧を開き、本文と行き来できる", async () => {
 		const { id, url } = await create("p.html", `<h1>題</h1>${LONG}`);
 		const at = (quote: string) => ({ quote, prefix: "", suffix: "" });

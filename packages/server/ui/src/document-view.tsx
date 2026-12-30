@@ -40,6 +40,7 @@ import {
 } from "./drafts.ts";
 import type { Box, Caret, FrameItem, FrameMode, ImageTarget } from "./frame-agent.ts";
 import { CommentButton, CommentPanel, type Listed } from "./comment-panel.tsx";
+import { Connectors } from "./connectors.tsx";
 import { History, previousOf } from "./history.tsx";
 import { count, elementName, t, titleOf } from "./i18n.ts";
 import { paperLook, type Look } from "./look.ts";
@@ -1409,6 +1410,7 @@ function Review({
 						context={context}
 					/>
 				)}
+				{isPanelOpen && <Connectors listed={listed} placement={placement} active={active} />}
 			</main>
 			{showHistory && (
 				<History

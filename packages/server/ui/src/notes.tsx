@@ -189,6 +189,7 @@ export function Notes({
 	return (
 		<div
 			ref={layer}
+			data-notes
 			className="pointer-events-none! absolute inset-x-0 top-0 *:pointer-events-auto"
 		>
 			{width > 0 &&
@@ -275,7 +276,7 @@ function Bubble({
 	onClick: () => void;
 }) {
 	const last = note.kind === "comment" ? note.comment.replies.at(-1) : undefined;
-	const { name, mine } = last ? { name: last.author, mine: last.mine } : author(note);
+	const { name, mine } = last ? { name: last.author, mine: last.mine } : authorOf(note);
 	const text =
 		note.kind === "comment"
 			? (last?.body ?? note.comment.body)
@@ -309,7 +310,7 @@ function Bubble({
 	);
 }
 
-function author(note: Note): { name: string; mine: boolean } {
+export function authorOf(note: Note): { name: string; mine: boolean } {
 	if (note.kind === "comment") return { name: note.comment.author, mine: note.comment.mine };
 	if (note.kind === "proposal") return { name: note.proposal.author, mine: note.proposal.mine };
 	if (note.kind === "change") return { name: note.change.author, mine: note.change.mine };
@@ -346,7 +347,7 @@ export function NoteBody({ note, context }: { note: Note; context: NoteContext }
 	return (
 		<>
 			<Row>
-				<Author {...author(note)} />
+				<Author {...authorOf(note)} />
 				<CloseButton onClick={context.onClose} />
 			</Row>
 			<Change before={note.change.before} after={note.change.after} isHtml={context.isHtml} />

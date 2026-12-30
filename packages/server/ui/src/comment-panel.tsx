@@ -142,7 +142,7 @@ export function CommentPanel({
 					<CommentButton count={0} open onClick={onClose} onStep={onStep} />
 				</div>
 			</header>
-			<div role="tabpanel" className="min-h-0 flex-1 overflow-y-auto">
+			<div role="tabpanel" data-list className="min-h-0 flex-1 overflow-y-auto">
 				{tab === "open" ? (
 					<>
 						{open.length === 0 && (
@@ -159,6 +159,7 @@ export function CommentPanel({
 								return (
 									<li
 										key={item.note.id}
+										data-note={item.note.id}
 										ref={isActive ? selected : undefined}
 										className={isActive ? "bg-base-200/60" : ""}
 									>

@@ -47,6 +47,7 @@ export function Stamp({
 	return (
 		<span
 			aria-hidden="true"
+			data-stamp
 			className="grid size-5 shrink-0 place-items-center rounded-full border-[1.5px] text-[0.625rem] leading-none font-bold"
 			style={{
 				...whoStyle(useColor(name, mine)),
