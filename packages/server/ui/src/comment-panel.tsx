@@ -3,7 +3,8 @@ import { t } from "./i18n.ts";
 import { NewComment, NoteBody, Replies, summaryOf, type Note, type NoteContext } from "./notes.tsx";
 import { Author, Time } from "./parts.tsx";
 import { ResizeHandle, useWidth } from "./resize.tsx";
-import { Reconnecting } from "./tools.tsx";
+import type { Connection } from "./api.ts";
+import { ConnectionNote } from "./connection.tsx";
 
 /** An open item and its target in the content. lost is set if the target cannot be found */
 export type Listed = { note: Note; quote: string | undefined; lost: boolean };
@@ -65,7 +66,7 @@ export const CommentButton = ({
  * content
  */
 export function CommentPanel({
-	isOffline,
+	connection,
 	open,
 	closed,
 	active,
@@ -74,7 +75,7 @@ export function CommentPanel({
 	onClose,
 	context,
 }: {
-	isOffline: boolean;
+	connection: Connection;
 	open: Listed[];
 	closed: Note[];
 	active: string | undefined;
@@ -133,9 +134,9 @@ export function CommentPanel({
 					))}
 				</div>
 				<div className="ml-auto flex gap-2 pb-2">
-					{isOffline && (
+					{connection !== "online" && (
 						<div className="hidden narrow:block">
-							<Reconnecting />
+							<ConnectionNote connection={connection} />
 						</div>
 					)}
 					<CommentButton count={0} open onClick={onClose} onStep={onStep} />

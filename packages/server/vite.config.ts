@@ -14,6 +14,7 @@ export default defineConfig({
 		tailwindcss(),
 		cloudflare(isolated ? { persistState: { path: join(isolated, "state") } } : {}),
 	],
+	define: { __IS_SERVE__: "false" },
 	// Collect the copyright notices and license texts of the bundled libraries into a file the UI can
 	// read
 	build: { license: { fileName: "licenses.md" } },

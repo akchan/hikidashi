@@ -223,20 +223,6 @@ export const PickButton = ({ active, onClick }: { active: boolean; onClick: () =
 	</button>
 );
 
-/** Shown at the top right only while there is no connection to the server */
-export const Reconnecting = () => (
-	<div
-		role="status"
-		title={t(
-			"サーバーにつながりません。つながりしだい、最新の内容に更新します。",
-			"The server cannot be reached. The page will update as soon as it can be.",
-		)}
-		className="truncate rounded-field border border-base-300 bg-base-100 px-2.5 text-xs leading-7.5 shadow-sm"
-	>
-		{t("再接続中", "Reconnecting")}
-	</div>
-);
-
 /** Notice shown below the toolbar */
 export const Message = ({ children, live = false }: { children: ReactNode; live?: boolean }) => (
 	<p

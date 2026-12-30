@@ -17,7 +17,9 @@ import {
 	useAction,
 	versionQuery,
 	type LoadedVersion,
+	type Connection,
 } from "./api.ts";
+import { ConnectionNote, LoginHelp } from "./connection.tsx";
 import { changesIn, changesOf, type Change } from "./changes.ts";
 import {
 	blockIn,
@@ -55,7 +57,6 @@ import {
 	ModePicker,
 	PaperButton,
 	PickButton,
-	Reconnecting,
 	Tools,
 	usePaper,
 	type WorkMode,
@@ -70,7 +71,7 @@ type Props = {
 	visible: boolean;
 	/** Whether to show in the content what the version changed */
 	comparing: boolean;
-	isOffline: boolean;
+	connection: Connection;
 	onDirty: (dirty: Dirty | undefined) => void;
 	/** Called with the colors of the document while it is visible */
 	onLook: (id: string, look: Look) => void;
@@ -113,11 +114,17 @@ export function DocumentView({ id, ...props }: Props & { id: string }) {
 		};
 	}, [title, visible]);
 	const isGone = error instanceof ApiError && error.status === 404;
+	const needsLogin = error instanceof ApiError && error.status === 401;
 	// Keep the content on screen if only reloading failed, so that unsaved edits are not lost
 	if (error && (!data || (isGone && !isDirty))) {
 		return (
 			<main className="grid flex-1 place-items-center p-8" hidden={!visible}>
-				<p role="alert">{error.message}</p>
+				<div className="max-w-md text-sm">
+					<p role="alert" className="mb-2 text-base">
+						{error.message}
+					</p>
+					{needsLogin && <LoginHelp />}
+				</div>
 			</main>
 		);
 	}
@@ -126,7 +133,10 @@ export function DocumentView({ id, ...props }: Props & { id: string }) {
 				"この文書はほかの場所で削除されたので、保存できません。残したい文章は、コピーして別の場所に貼り付けてください。",
 				"This document was deleted somewhere else, so it cannot be saved. Copy any text you want to keep and paste it elsewhere.",
 			)
-		: error?.message;
+		: // The note at the top right already says so
+			needsLogin
+			? undefined
+			: error?.message;
 	return data ? (
 		<Review detail={data} {...props} onDirty={markDirty} problem={problem} />
 	) : (
@@ -155,7 +165,7 @@ function Review({
 	version,
 	visible,
 	comparing,
-	isOffline,
+	connection,
 	onDirty,
 	onLook,
 	problem,
@@ -815,8 +825,8 @@ function Review({
 		failed.current = hasFailed;
 	}, [hasFailed]);
 	useEffect(() => {
-		if (!isOffline && failed.current) autoSave.current();
-	}, [isOffline, loadedVersion]);
+		if (connection === "online" && failed.current) autoSave.current();
+	}, [connection, loadedVersion]);
 	useEffect(() => {
 		// The new version may also have arrived while the save was failing
 		if (hasFailed && !isSaving && failedVersion.current !== loadedVersion) autoSave.current();
@@ -1274,9 +1284,9 @@ function Review({
 							className="pointer-events-none! flex max-w-full flex-wrap justify-end gap-2 *:pointer-events-auto"
 						>
 							{/* On a narrow screen the open list covers this, and shows its own */}
-							{isOffline && (
+							{connection !== "online" && (
 								<div className={`max-w-full ${isPanelOpen ? "narrow:hidden" : ""}`}>
-									<Reconnecting />
+									<ConnectionNote connection={connection} />
 								</div>
 							)}
 							{!isFolded && (
@@ -1389,7 +1399,7 @@ function Review({
 				</div>
 				{isPanelOpen && (
 					<CommentPanel
-						isOffline={isOffline}
+						connection={connection}
 						open={listed}
 						closed={closed}
 						active={active}

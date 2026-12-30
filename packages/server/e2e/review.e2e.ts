@@ -2872,6 +2872,80 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.close();
 	});
 
+	test("ログインが切れると、再接続中ではなくログインの方法を出し、ログインし直すと続けて使える", async () => {
+		const { id, url } = await create("login-lost.md", "本文。\n");
+		const page = await open(url);
+		let isLoggedIn = true;
+		let cut = (): void => undefined;
+		await page.routeWebSocket(/api\/events/, (socket) => {
+			if (!isLoggedIn) return void socket.close();
+			const remote = socket.connectToServer();
+			cut = () => {
+				void remote.close();
+				void socket.close();
+			};
+		});
+		// cf dev needs no login, so answer the way Cloudflare Access does
+		if (!IS_LOCAL) {
+			await page.route("**/api/**", (route) =>
+				isLoggedIn
+					? route.fallback()
+					: route.fulfill({
+							status: 401,
+							json: {
+								error: "invalid_token",
+								error_description: "Missing or invalid access token",
+							},
+						}),
+			);
+		}
+		const setLogin = async (value: boolean): Promise<void> => {
+			isLoggedIn = value;
+			if (!IS_LOCAL) return;
+			if (value) await page.context().addCookies(cookies);
+			else await page.context().clearCookies();
+		};
+		await page.reload();
+		await page.locator(".cm-content").waitFor();
+		const label = page.getByRole("button", { name: "ログインが必要です" });
+
+		// Only the connection is lost, and no other request has been refused
+		await setLogin(false);
+		cut();
+		await label.waitFor();
+		assert.equal(await page.getByText("再接続中").count(), 0);
+		for (const width of [1400, 360]) {
+			await page.setViewportSize({ width, height: 700 });
+			await label.click();
+			const help = page.getByText("この画面をそのまま使えます");
+			await help.waitFor();
+			const box = await page.locator("[popover]:popover-open").boundingBox();
+			assert.ok(box && box.x >= 0 && box.x + box.width <= width, JSON.stringify(box));
+			assert.ok(box.y + box.height <= 700, JSON.stringify(box));
+			const command = page.getByText(`npx @akchan/hikidashi serve --port ${PORT}`);
+			assert.equal(await command.count(), IS_LOCAL ? 1 : 0);
+			const link = page.getByRole("link", { name: "別のタブでこのサイトを開いて" });
+			assert.equal(await link.count(), IS_LOCAL ? 0 : 1);
+			await page.keyboard.press("Escape");
+			await help.waitFor({ state: "hidden" });
+		}
+		await page.setViewportSize({ width: 1400, height: 800 });
+		await setLogin(true);
+		await label.waitFor({ state: "detached" });
+
+		// The connection stays, and saving is refused. The text is saved after logging in again
+		await setLogin(false);
+		await page.getByText("本文。").click();
+		await page.keyboard.press("End");
+		await page.keyboard.type("追記。");
+		await label.waitFor();
+		assert.equal(await page.getByText("invalid_token").count(), 0);
+		await setLogin(true);
+		await label.waitFor({ state: "detached" });
+		await written(id, "本文。追記。\n");
+		await page.close();
+	});
+
 	test("狭い画面で一覧を開いていても、再接続中と出る", async () => {
 		const { url } = await create("offline-list.md", "本文。\n");
 		for (const width of [360, 480, 481]) {

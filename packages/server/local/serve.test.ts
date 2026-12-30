@@ -134,6 +134,20 @@ test("ログイン用の URL は1回だけ使え、10分で切れ、新しく出
 		assert.equal((await fetch(`${server.url}/login`, { redirect: "manual" })).status, 403);
 	}));
 
+test("ログイン済みなら、使えない URL でも一覧へ移す。新しいログインは作らない", () =>
+	using("login-again", {}, async (server) => {
+		const used = server.loginUrl();
+		const first = await fetch(used, { redirect: "manual" });
+		const Cookie = first.headers.get("Set-Cookie")?.split(";")[0] ?? "";
+		for (const url of [used, `${server.url}/login?code=x`, `${server.url}/login`]) {
+			const again = await fetch(url, { headers: { Cookie }, redirect: "manual" });
+			assert.equal(again.status, 303);
+			assert.equal(again.headers.get("Location"), "/");
+			assert.equal(again.headers.get("Set-Cookie"), null);
+			assert.equal(await status(url, { Cookie: `${Cookie}x` }), 403);
+		}
+	}));
+
 test("ログインは再起動しても残り、90日使わないか、無効にすると切れる", async () => {
 	let Cookie = "";
 	await using("session", {}, async (server) => {
@@ -233,11 +247,14 @@ test("画面のファイルだけを返し、ログインしていなければ�
 		}
 		const anonymous = await fetch(server.url, { headers: { Accept: "text/html" } });
 		assert.equal(anonymous.status, 401);
-		assert.match(await anonymous.text(), /lang="en"[\s\S]*press Enter/);
+		assert.match(
+			await anonymous.text(),
+			/lang="en"[\s\S]*You need to log in \(401\)[\s\S]*Press Enter/,
+		);
 		const inJapanese = { Accept: "text/html", "Accept-Language": "fr, ja;q=0.9, en;q=0.8" };
 		assert.match(
 			await (await fetch(server.url, { headers: inJapanese })).text(),
-			/lang="ja"[\s\S]*Enter キー/,
+			new RegExp(`lang="ja"[\\s\\S]*Enter キー[\\s\\S]*serve --port ${server.port}<`),
 		);
 	}));
 

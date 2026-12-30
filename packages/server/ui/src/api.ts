@@ -25,21 +25,19 @@ const OFFLINE = t(
 	"サーバーに接続できません。接続を確認してから、もう一度試してください。",
 	"Cannot connect to the server. Check your connection and try again.",
 );
+/** Tells useServerEvents that a request was refused because the user is not logged in */
+const loginLost = new EventTarget();
 async function request(path: string, init: RequestInit): Promise<Response> {
-	// When the Access login expires, requests are redirected to another domain, so detect the
-	// redirect instead of following it
+	// Without a login, Access can also redirect to another domain, so detect the redirect instead of
+	// following it
 	const response = await fetch(path, { ...init, redirect: "manual" }).catch((error: unknown) => {
 		if (init.signal?.aborted) throw error;
 		throw new ApiError(0, OFFLINE);
 	});
-	if (response.type === "opaqueredirect") {
-		throw new ApiError(
-			401,
-			t(
-				"ログインの期限が切れました。ページを読み込み直してください。",
-				"Your login has expired. Reload the page.",
-			),
-		);
+	// The body of a 401 differs between Access and the server, so do not depend on it
+	if (response.status === 401 || response.type === "opaqueredirect") {
+		loginLost.dispatchEvent(new Event("lost"));
+		throw new ApiError(401, t("ログインが必要です", "You need to log in"));
 	}
 	if (!response.ok) {
 		const body: unknown = await response.json().catch(() => null);
@@ -153,13 +151,13 @@ export function useAction<T = void>(run: (input: T) => Promise<unknown>) {
 
 /** How long the connection may be missing before the user is told */
 const TOLERATED = 2000;
-/**
- * Reloads the list and the document when events arrive from the server. Returns true if the
- * connection has been lost for a while
- */
-export function useServerEvents(): boolean {
+/** offline: lost for a while. login: lost because the user is not logged in anymore */
+export type Connection = "online" | "offline" | "login";
+/** Reloads the list and the document when events arrive from the server */
+export function useServerEvents(): Connection {
 	const queryClient = useQueryClient();
 	const [isOffline, setOffline] = useState(false);
+	const [needsLogin, setNeedsLogin] = useState(false);
 	useEffect(() => {
 		let socket: WebSocket | undefined;
 		let timer: ReturnType<typeof setTimeout> | undefined;
@@ -170,6 +168,19 @@ export function useServerEvents(): boolean {
 		const wait = (): void => {
 			late ??= setTimeout(() => setOffline(true), TOLERATED);
 		};
+		// A WebSocket does not say why it could not connect, so ask with a regular request
+		const check = async (): Promise<void> => {
+			const error: unknown = await request("/api/me", {}).catch((e: unknown) => e);
+			if (!(error instanceof ApiError && error.status === 401)) setNeedsLogin(false);
+		};
+		// The server checks the login only when the WebSocket connects. Connect again, so that opening
+		// it tells when the user has logged in
+		const onLost = (): void => {
+			if (closed) return;
+			setNeedsLogin(true);
+			if (socket?.readyState === WebSocket.OPEN) socket.close();
+		};
+		loginLost.addEventListener("lost", onLost);
 		const connect = (): void => {
 			timer = undefined;
 			socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/api/events`);
@@ -178,6 +189,7 @@ export function useServerEvents(): boolean {
 				clearTimeout(late);
 				late = undefined;
 				setOffline(false);
+				setNeedsLogin(false);
 				// Pick up updates made while disconnected
 				void queryClient.invalidateQueries({ queryKey: ["documents"] });
 			});
@@ -191,6 +203,7 @@ export function useServerEvents(): boolean {
 			socket.addEventListener("close", () => {
 				if (closed) return;
 				wait();
+				void check();
 				timer = setTimeout(connect, delay);
 				delay = Math.min(delay * 2, 30_000);
 			});
@@ -207,6 +220,7 @@ export function useServerEvents(): boolean {
 		window.addEventListener("online", hurry);
 		return () => {
 			closed = true;
+			loginLost.removeEventListener("lost", onLost);
 			document.removeEventListener("visibilitychange", hurry);
 			window.removeEventListener("online", hurry);
 			clearTimeout(late);
@@ -214,5 +228,5 @@ export function useServerEvents(): boolean {
 			socket?.close();
 		};
 	}, [queryClient]);
-	return isOffline;
+	return needsLogin ? "login" : isOffline ? "offline" : "online";
 }

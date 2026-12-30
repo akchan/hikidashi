@@ -63,7 +63,7 @@ const ERRORS: Record<ErrorCode, string> = {
 	browser_only: "この操作は、ブラウザでログインした本人だけができます",
 	other_site: "別のサイトからの操作は受け付けません",
 	server_error: "サーバーでエラーが起きました",
-	not_logged_in: "ログインしていません。ページを読み込み直してください",
+	not_logged_in: "ログインが必要です",
 	login_unavailable: "ログイン状態を確認できませんでした。しばらくしてから、もう一度試してください",
 };
 /** Error message to show for a response from the server */

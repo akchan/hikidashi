@@ -2,6 +2,7 @@
 // Browsers use a cookie obtained through the one-time URL that serve prints in the terminal, and
 // the CLI uses the token in the config folder.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { loginSteps } from "@hikidashi/core";
 import { denied, identify, isLocalHost, type AuthResult } from "../src/auth.ts";
 import type { LocalStore } from "./storage.ts";
 
@@ -22,6 +23,17 @@ const isSame = (a: string, b: string): boolean =>
 
 const HOW_TO_LOGIN =
 	"To get a login URL, press Enter in the terminal where hikidashi serve is running";
+
+const toDocuments = (headers: Record<string, string> = {}): Response =>
+	new Response(null, {
+		status: 303,
+		headers: {
+			Location: "/",
+			"Cache-Control": "no-store",
+			"Referrer-Policy": "no-referrer",
+			...headers,
+		},
+	});
 
 export class LocalAuth {
 	readonly #store: LocalStore;
@@ -54,6 +66,8 @@ export class LocalAuth {
 			expected.expiresAt <= Date.now() ||
 			!timingSafeEqual(Buffer.from(hashOf(code)), Buffer.from(expected.hash))
 		) {
+			// Opening a used URL again is harmless in a browser that is already logged in
+			if (this.#hasSession(request)) return toDocuments();
 			return loginPage(request, "used");
 		}
 		this.#code = undefined;
@@ -61,14 +75,8 @@ export class LocalAuth {
 		const now = Date.now();
 		this.#store.deleteSessionsBefore(now - SESSION_AGE);
 		this.#store.saveSession(hashOf(session), now);
-		return new Response(null, {
-			status: 303,
-			headers: {
-				Location: "/",
-				"Set-Cookie": `${this.#cookie}=${session}; Path=/; Max-Age=${COOKIE_SECONDS}; HttpOnly; SameSite=Lax`,
-				"Cache-Control": "no-store",
-				"Referrer-Policy": "no-referrer",
-			},
+		return toDocuments({
+			"Set-Cookie": `${this.#cookie}=${session}; Path=/; Max-Age=${COOKIE_SECONDS}; HttpOnly; SameSite=Lax`,
 		});
 	}
 
@@ -105,14 +113,16 @@ export class LocalAuth {
 
 const LOGIN_PAGE = {
 	ja: {
-		missing: "ログインしていません",
+		missing: "ログインが必要です（401）",
 		used: "このログイン用の URL は、使用済みか期限切れです",
-		help: "hikidashi serve を動かしているターミナルで Enter キーを押すと、ログイン用の URL が出ます。ターミナルがなければ、serve を起動し直してください。",
+		intro:
+			"このページを開くには、ログイン用の URL が必要です。URL は1回だけ使え、10分で期限が切れます。",
 	},
 	en: {
-		missing: "You are not logged in",
+		missing: "You need to log in (401)",
 		used: "This login URL has already been used or has expired",
-		help: `${HOW_TO_LOGIN}. If the terminal is gone, start serve again.`,
+		intro:
+			"To open this page, you need a login URL. Each URL works once and expires in 10 minutes.",
 	},
 };
 
@@ -122,10 +132,17 @@ export function loginPage(request: Request, reason: "missing" | "used"): Respons
 	const language =
 		/(?:^|,)\s*(ja|en)\b/i.exec(languages)?.[1]?.toLowerCase() === "ja" ? "ja" : "en";
 	const text = LOGIN_PAGE[language];
+	const steps = loginSteps(new URL(request.url).port || "80")
+		[language].map(
+			({ when, what, command }) =>
+				`<h2>${when}</h2><p>${what}</p>${command ? `<pre>${command}</pre>` : ""}`,
+		)
+		.join("\n");
 	return new Response(
 		`<!doctype html><html lang="${language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>hikidashi</title>
-<style>body{font:16px/1.8 system-ui,sans-serif;max-width:36rem;margin:20vh auto;padding:0 1.5rem}</style>
-<p><strong>${text[reason]}</strong></p><p>${text.help}</p></html>`,
+<style>body{font:16px/1.8 system-ui,sans-serif;max-width:36rem;margin:15vh auto;padding:0 1.5rem}h1{font-size:1.25rem}h2{font-size:1rem;margin:1.5rem 0 0}p{margin:0}pre{margin:.5rem 0 0;padding:.5rem .75rem;overflow-x:auto;background:#8882;border-radius:.25rem}</style>
+<h1>${text[reason]}</h1><p>${text.intro}</p>
+${steps}</html>`,
 		{
 			status: reason === "used" ? 403 : 401,
 			headers: {

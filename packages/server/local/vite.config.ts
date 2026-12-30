@@ -9,6 +9,7 @@ const root = join(import.meta.dirname, "..");
 export default defineConfig({
 	root,
 	plugins: [react(), tailwindcss()],
+	define: { __IS_SERVE__: "true" },
 	build: {
 		outDir: join(root, "dist/local"),
 		emptyOutDir: true,

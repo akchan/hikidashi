@@ -1,18 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
-import { documentsQuery, useServerEvents } from "./api.ts";
+import { documentsQuery, useServerEvents, type Connection } from "./api.ts";
 import { offerBoldKey } from "./bold-key.ts";
+import { ConnectionNote } from "./connection.tsx";
 import { DocumentView, type Dirty } from "./document-view.tsx";
 import { t } from "./i18n.ts";
 import type { Look } from "./look.ts";
 import { useRoute } from "./route.ts";
 import { Sidebar } from "./sidebar.tsx";
 import { toggleSidebar } from "./stored.ts";
-import { Reconnecting } from "./tools.tsx";
 
 export function App() {
 	const route = useRoute();
-	const isOffline = useServerEvents();
+	const connection = useServerEvents();
 	const { data, error, isPending } = useQuery(documentsQuery);
 	const documents = data?.documents ?? [];
 	const [dirty, setDirty] = useState<ReadonlyMap<string, Dirty>>(new Map());
@@ -64,7 +64,7 @@ export function App() {
 					id={id}
 					visible={id === route.id && isLatest}
 					comparing={id === route.id && isLatest && route.changes}
-					isOffline={isOffline}
+					connection={connection}
 					onDirty={markDirty}
 					onLook={keepLook}
 				/>
@@ -76,16 +76,16 @@ export function App() {
 					version={route.version}
 					visible
 					comparing={route.changes}
-					isOffline={isOffline}
+					connection={connection}
 					onDirty={ignore}
 					onLook={keepLook}
 				/>
 			)}
 			{!route.id && (
 				<main className="relative grid flex-1 place-items-center p-8">
-					{isOffline && (
+					{connection !== "online" && (
 						<div className="absolute top-[17px] right-5">
-							<Reconnecting />
+							<ConnectionNote connection={connection} />
 						</div>
 					)}
 					{error && <p role="alert">{error.message}</p>}
@@ -102,14 +102,14 @@ function OpenDocument({
 	id,
 	visible,
 	comparing,
-	isOffline,
+	connection,
 	onDirty,
 	onLook,
 }: {
 	id: string;
 	visible: boolean;
 	comparing: boolean;
-	isOffline: boolean;
+	connection: Connection;
 	onDirty: (id: string, dirty: Dirty | undefined) => void;
 	onLook: (id: string, look: Look) => void;
 }) {
@@ -120,7 +120,7 @@ function OpenDocument({
 			version={undefined}
 			visible={visible}
 			comparing={comparing}
-			isOffline={isOffline}
+			connection={connection}
 			onDirty={report}
 			onLook={onLook}
 		/>
