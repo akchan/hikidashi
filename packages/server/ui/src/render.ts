@@ -2,6 +2,7 @@ import { diffRegions, locateEdit, locateQuote, type Asset, type Proposal } from 
 import { renderHtml, visibleLines, type Mark, type Rendered } from "@hikidashi/core/html";
 import type { LoadedVersion, Files } from "./api.ts";
 import { frameAgent } from "./frame-agent.ts";
+import { glide } from "./glide.ts";
 import { COLORS } from "./people.ts";
 
 /**
@@ -13,7 +14,7 @@ export const withFrameAgent = (html: string, saveKey: string): string =>
 	html.replace(
 		AGENT_SLOT,
 		() =>
-			`<script>(${frameAgent.toString()})(${locateQuote.toString()}, ${JSON.stringify(COLORS)}, ${JSON.stringify(saveKey)})</script>`,
+			`<script>(${frameAgent.toString()})(${locateQuote.toString()}, ${JSON.stringify(COLORS)}, ${JSON.stringify(saveKey)}, ${glide.toString()})</script>`,
 	);
 
 export type RenderedVersion = Omit<Rendered, "html"> & {

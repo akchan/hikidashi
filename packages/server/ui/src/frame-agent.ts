@@ -1,4 +1,5 @@
 import type { Anchor, QuoteAnchor } from "@hikidashi/core";
+import type { glide } from "./glide.ts";
 
 /** Items sent from the UI to the frame */
 export type FrameItem = {
@@ -129,6 +130,7 @@ export function frameAgent(
 	locate: (text: string, anchor: QuoteAnchor) => { start: number; end: number } | undefined,
 	colors: string[],
 	saveKey: string,
+	scrollSmoothly: typeof glide,
 ): void {
 	// The document's scripts must not be able to read the key, replace what it is sent through, or
 	// tamper with built-in getters/methods used to read trusted user input
@@ -226,6 +228,8 @@ ins[data-hk-p] { text-decoration: underline; text-decoration-color: rgb(var(--hk
 :is(del, ins)[data-hk-p]:has(> :is(p, h1, h2, h3, h4, h5, h6, ul, ol, table, pre, blockquote, div, figure, section)) { display: block; }
 del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 [data-hk-p].hk-active { background: rgb(var(--hk-who) / .36); opacity: 1; }
+/* Snapping would hold the content back and then make it jump */
+[data-hk-gliding], [data-hk-gliding] * { scroll-snap-type: none !important; }
 [data-hk-mode="edit"] body { outline: none; caret-color: rgb(${colors[0]}); }
 [data-hk-mode="edit"] img[data-hk-img]:hover { outline: 2px dashed rgb(${colors[0]} / .8); outline-offset: 2px; cursor: pointer; }
 [data-hk-mode="edit"] svg text { cursor: text; }
@@ -1545,6 +1549,22 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 	const restoreScroll = (): void => {
 		if (!scrolled && target > 0) scrollTo({ top: target, behavior: "instant" });
 	};
+	let stopGliding = (): void => {};
+	/** Scrolls smoothly to where jump scrolls the elements to */
+	const glideTo = (scrollers: Element[], jump: () => void): void => {
+		stopGliding();
+		const root = document.documentElement;
+		const from = scrollers.map((scroller) => scroller.scrollTop);
+		jump();
+		const moves = scrollers.map((scroller) => {
+			const top = scroller.scrollTop;
+			return { scroller, goal: () => top };
+		});
+		root.dataset["hkGliding"] = "";
+		for (const [i, scroller] of scrollers.entries())
+			scroller.scrollTo({ top: from[i] ?? 0, behavior: "instant" });
+		stopGliding = scrollSmoothly(moves, window, () => delete root.dataset["hkGliding"]);
+	};
 	addEventListener("message", (event: MessageEvent<ToFrame>) => {
 		if (event.source !== host) return;
 		const message = event.data;
@@ -1559,21 +1579,26 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 		} else if (message.type === "hikidashi:reveal") {
 			const element = found.get(message.id);
 			if (!element) return;
+			const page = document.scrollingElement ?? document.documentElement;
 			if (element instanceof Element && beside.has(message.id) && isPinned(element)) {
-				scrollTo({ top: 0, behavior: "smooth" });
+				glideTo([page], () => scrollTo({ top: 0, behavior: "instant" }));
 				return;
 			}
 			const measure = (): DOMRect =>
 				measureUnstuck(holderOf(element), () => element.getBoundingClientRect());
-			for (const scroller of scrollersOf(element)) {
-				const { top, height } = measure();
-				const view = scroller.getBoundingClientRect();
-				scroller.scrollTop += top - view.top - Math.max(0, (view.height - height) / 3);
-			}
-			const box = measure();
-			scrollTo({
-				top: scrollY + box.top - Math.max(80, (innerHeight - box.height) / 3),
-				behavior: "smooth",
+			const inner = scrollersOf(element);
+			glideTo([...inner, page], () => {
+				for (const scroller of inner) {
+					const { top, height } = measure();
+					const view = scroller.getBoundingClientRect();
+					const by = top - view.top - Math.max(0, (view.height - height) / 3);
+					scroller.scrollBy({ top: by, behavior: "instant" });
+				}
+				const box = measure();
+				scrollTo({
+					top: scrollY + box.top - Math.max(80, (innerHeight - box.height) / 3),
+					behavior: "instant",
+				});
 			});
 		} else if (message.type === "hikidashi:scroll") {
 			target = message.y;
@@ -1581,6 +1606,7 @@ del[data-hk-p], ins[data-hk-p], [data-hk-c] { cursor: pointer; }
 			addEventListener("load", restoreScroll);
 		} else if (message.type === "hikidashi:scroll-to") {
 			scrolled = true;
+			stopGliding();
 			scrollTo({ top: message.y, behavior: "instant" });
 		} else if (message.type === "hikidashi:revert") {
 			for (const entry of new Set(entries.values())) {

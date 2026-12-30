@@ -39,6 +39,7 @@ import {
 import { BOLD_KEY } from "../bold-key.ts";
 import type { ImageFile } from "../drafts.ts";
 import type { Box } from "../frame-agent.ts";
+import { glide } from "../glide.ts";
 import { isDark } from "../look.ts";
 import {
 	BatchButton,
@@ -187,6 +188,7 @@ export default function MarkdownEditor(props: Props) {
 	const canvas = useRef<HTMLDivElement>(null);
 	const picker = useRef<HTMLInputElement>(null);
 	const view = useRef<EditorView>(null);
+	const stopGliding = useRef<() => void>(undefined);
 	/** The content when saving started, and the edits made since then */
 	const saving = useRef<{
 		base: string;
@@ -514,6 +516,7 @@ export default function MarkdownEditor(props: Props) {
 		editor.contentDOM.addEventListener("compositionend", () => setTimeout(resume));
 		if (content === "" && !readOnly) editor.focus();
 		return () => {
+			stopGliding.current?.();
 			editor.destroy();
 			view.current = null;
 		};
@@ -627,11 +630,30 @@ export default function MarkdownEditor(props: Props) {
 	useImperativeHandle(ref, () => ({
 		reveal: (id) => {
 			const editor = view.current;
-			const mark = editor?.state.field(marksField).find((m) => m.id === id);
+			const box = scroller.current;
+			if (!editor || !box) return;
 			const isWhole = items.some((i) => i.id === id && i.kind === "comment" && !i.anchor);
-			const at = editor && isWhole ? titleAt(editor.state) : mark?.from;
-			if (editor && at !== undefined)
-				editor.dispatch({ effects: EditorView.scrollIntoView(at, { y: "center" }) });
+			const find = (): number | undefined =>
+				isWhole
+					? titleAt(editor.state)
+					: editor.state.field(marksField).find((m) => m.id === id)?.from;
+			stopGliding.current?.();
+			if (find() === undefined) return;
+			/** The position that puts the target in the middle, or its start at the top if it is tall */
+			const goal = (): number => {
+				const at = find();
+				if (at === undefined) return box.scrollTop;
+				const part = editor.contentDOM.querySelector(`[data-item="${CSS.escape(id)}"]`);
+				const block = editor.lineBlockAt(at);
+				const top = editor.documentTop + block.top;
+				// Lines outside the viewport have not been drawn yet
+				const target = part?.getClientRects()[0] ??
+					editor.coordsAtPos(at) ?? { top, bottom: top + editor.defaultLineHeight };
+				const room = Math.max(0, (box.clientHeight - (target.bottom - target.top)) / 2);
+				const y = box.scrollTop + target.top - box.getBoundingClientRect().top - room;
+				return Math.max(0, Math.min(y, box.scrollHeight - box.clientHeight));
+			};
+			stopGliding.current = glide([{ scroller: box, goal }], box);
 		},
 		beginSave: () => {
 			const editor = view.current;
