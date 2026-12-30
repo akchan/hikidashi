@@ -394,6 +394,23 @@ export function NewComment({ anchor, context }: { anchor: Anchor | null; context
 	);
 }
 
+export const Replies = ({ replies }: { replies: Comment["replies"] }) =>
+	replies.length > 0 && (
+		<ul className="mt-3 flex flex-col gap-3">
+			{replies.map((r) => (
+				<li key={r.id} className="border-t border-base-300 pt-3">
+					<Row>
+						<Author name={r.author} mine={r.mine} />
+						<span className="text-base-content/60">
+							<Time at={r.createdAt} />
+						</span>
+					</Row>
+					<Body text={r.body} />
+				</li>
+			))}
+		</ul>
+	);
+
 function CommentBody({ comment: c, context }: { comment: Comment; context: NoteContext }) {
 	const mark = (resolved: boolean) => send("PUT", `/api/comments/${c.id}/resolved`, { resolved });
 	const resolve = useAction(async (resolved: boolean) => {
@@ -414,21 +431,7 @@ function CommentBody({ comment: c, context }: { comment: Comment; context: NoteC
 				</span>
 			</Row>
 			<Body text={c.body} />
-			{c.replies.length > 0 && (
-				<ul className="mt-3 flex flex-col gap-3">
-					{c.replies.map((r) => (
-						<li key={r.id} className="border-t border-base-300 pt-3">
-							<Row>
-								<Author name={r.author} mine={r.mine} />
-								<span className="text-base-content/60">
-									<Time at={r.createdAt} />
-								</span>
-							</Row>
-							<Body text={r.body} />
-						</li>
-					))}
-				</ul>
-			)}
+			<Replies replies={c.replies} />
 			<div className="mt-3 flex flex-col gap-2">
 				{isOpen && (
 					<Composer

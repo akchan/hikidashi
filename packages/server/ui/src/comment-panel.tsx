@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t } from "./i18n.ts";
-import { NewComment, NoteBody, summaryOf, type Note, type NoteContext } from "./notes.tsx";
+import { NewComment, NoteBody, Replies, summaryOf, type Note, type NoteContext } from "./notes.tsx";
 import { Author, Time } from "./parts.tsx";
 import { ResizeHandle, useWidth } from "./resize.tsx";
 import { Reconnecting } from "./tools.tsx";
@@ -223,36 +223,35 @@ const Quote = ({ quote, lost }: Listed) => (
 	</p>
 );
 
+/** An item that is not selected. Shows a comment with all of its replies, but not the buttons */
 function Summary({ onOpen, isHtml, ...item }: Listed & { isHtml: boolean; onOpen: () => void }) {
 	const { note } = item;
 	if (note.kind !== "comment" && note.kind !== "proposal") return null;
 	const source = note.kind === "comment" ? note.comment : note.proposal;
-	const replies = note.kind === "comment" ? note.comment.replies.length : 0;
-	const text = note.kind === "comment" ? note.comment.body : summaryOf(note.proposal, isHtml);
 	return (
-		<button
-			type="button"
-			className="block w-full cursor-pointer px-4 py-3 text-left hover:bg-base-200/60 focus-visible:-outline-offset-2"
-			onClick={onOpen}
-		>
-			<Quote {...item} />
-			<span className="flex items-center justify-between gap-3 text-xs">
-				<Author name={source.author} mine={source.mine} />
-				<span className="text-base-content/60">
-					<Time at={source.createdAt} />
+		// Clicking a reply selects the item too. The button inside is for the keyboard and screen readers,
+		// and its clicks bubble up to here
+		<div className="cursor-pointer px-4 py-3 hover:bg-base-200/60" onClick={onOpen}>
+			<button type="button" className="block w-full cursor-pointer text-left">
+				<Quote {...item} />
+				<span className="flex items-center justify-between gap-3 text-xs">
+					<Author name={source.author} mine={source.mine} />
+					<span className="text-base-content/60">
+						<Time at={source.createdAt} />
+					</span>
 				</span>
-			</span>
-			<span className="mt-1.5 line-clamp-3 text-[0.8125rem] leading-relaxed wrap-anywhere">
-				{note.kind === "proposal" && (
-					<span className="font-semibold">{t("提案", "Proposal")} </span>
+				{note.kind === "comment" ? (
+					<span className="mt-2 block text-[0.8125rem] leading-relaxed wrap-anywhere whitespace-pre-wrap">
+						{note.comment.body}
+					</span>
+				) : (
+					<span className="mt-1.5 line-clamp-3 text-[0.8125rem] leading-relaxed wrap-anywhere">
+						<span className="font-semibold">{t("提案", "Proposal")} </span>
+						{summaryOf(note.proposal, isHtml)}
+					</span>
 				)}
-				{text}
-			</span>
-			{replies > 0 && (
-				<span className="mt-1 block text-xs text-base-content/60">
-					{t(`返信 ${replies}`, `${replies} ${replies === 1 ? "reply" : "replies"}`)}
-				</span>
-			)}
-		</button>
+			</button>
+			{note.kind === "comment" && <Replies replies={note.comment.replies} />}
+		</div>
 	);
 }
