@@ -64,6 +64,7 @@ const ERRORS: Record<ErrorCode, string> = {
 	other_site: "別のサイトからの操作は受け付けません",
 	server_error: "サーバーでエラーが起きました",
 	not_logged_in: "ログインしていません。ページを読み込み直してください",
+	login_unavailable: "ログイン状態を確認できませんでした。しばらくしてから、もう一度試してください",
 };
 /** Error message to show for a response from the server */
 export const serverError = (code: string, message: string): string =>

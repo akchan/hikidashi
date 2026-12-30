@@ -146,7 +146,8 @@ export function createApp<E extends object>(platformOf: (env: E) => Platform): H
 		const platform = platformOf(c.env as E);
 		const auth = await platform.authenticate(c.req.raw);
 		if (!auth.ok) {
-			const code = auth.status === 401 ? "not_logged_in" : "";
+			const code: ErrorCode | "" =
+				auth.status === 401 ? "not_logged_in" : auth.status === 503 ? "login_unavailable" : "";
 			return c.json({ error: auth.error, code }, auth.status);
 		}
 		c.set("me", auth.me);

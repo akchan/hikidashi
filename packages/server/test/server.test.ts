@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
+import { SignJWT, createLocalJWKSet, errors, exportJWK, generateKeyPair } from "jose";
 import { describe, expect, it } from "vite-plus/test";
 import { app } from "../src/cloudflare.ts";
 import { authenticate, identify } from "../src/auth.ts";
@@ -62,6 +62,32 @@ describe("認証", () => {
 		const deniedOther = await withPayload({ email: "other@example.com" });
 		expect(deniedOther).toMatchObject({ ok: false, status: 403 });
 		expect((await withPayload({}, "ci@runner")).ok).toBe(true);
+	});
+	it("公開鍵を取得できないときは、JWT の誤りと区別して503を返す", async () => {
+		const { publicKey, privateKey } = await generateKeyPair("RS256");
+		const config = { teamDomain: "https://t.example", audience: "aud", localDev: false };
+		const token = await new SignJWT({ email: "a@example.com" })
+			.setProtectedHeader({ alg: "RS256", kid: "new" })
+			.setIssuer("https://t.example")
+			.setAudience("aud")
+			.setExpirationTime("5m")
+			.sign(privateKey);
+		const attempt = (keys: Parameters<typeof authenticate>[2]) =>
+			authenticate(
+				new Request("https://x.example/", { headers: { "Cf-Access-Jwt-Assertion": token } }),
+				config,
+				keys,
+			);
+		for (const error of [
+			new TypeError("Network connection lost"),
+			new errors.JWKSTimeout(),
+			new errors.JOSEError("Expected 200 OK from the JSON Web Key Set HTTP response"),
+		]) {
+			expect(await attempt(() => Promise.reject(error))).toMatchObject({ ok: false, status: 503 });
+		}
+		// None of the keys matches the JWT
+		const jwk = { ...(await exportJWK(publicKey)), alg: "RS256", kid: "old" };
+		expect(await attempt(createLocalJWKSet({ keys: [jwk] }))).toMatchObject({ status: 403 });
 	});
 	it("ブラウザ、CLI、Service Token を見分ける", () => {
 		const kind = (payload: object, actor: string | null) => {

@@ -37,7 +37,8 @@ export type ErrorCode =
 	| "browser_only"
 	| "other_site"
 	| "server_error"
-	| "not_logged_in";
+	| "not_logged_in"
+	| "login_unavailable";
 export const failureSchema = z.object({ error: z.string(), code: z.string().default("") });
 
 /** Example: claude-code@server1 */
