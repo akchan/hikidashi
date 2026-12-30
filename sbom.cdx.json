@@ -16,12 +16,12 @@
 			}
 		],
 		"component": {
-			"bom-ref": "hikidashi-workspace@0.3.1",
+			"bom-ref": "hikidashi-workspace@0.4.0",
 			"type": "library",
 			"name": "hikidashi",
-			"version": "0.3.1",
+			"version": "0.4.0",
 			"scope": "required",
-			"purl": "pkg:npm/hikidashi-workspace@0.3.1",
+			"purl": "pkg:npm/hikidashi-workspace@0.4.0",
 			"properties": [
 				{
 					"name": "cdx:npm:package:private",
@@ -2450,12 +2450,12 @@
 			]
 		},
 		{
-			"bom-ref": "@hikidashi/cli@0.3.1",
+			"bom-ref": "@hikidashi/cli@0.4.0",
 			"type": "library",
 			"name": "cli",
-			"version": "0.3.1",
+			"version": "0.4.0",
 			"scope": "required",
-			"purl": "pkg:npm/%40hikidashi/cli@0.3.1",
+			"purl": "pkg:npm/%40hikidashi/cli@0.4.0",
 			"properties": [
 				{
 					"name": "cdx:npm:package:private",
@@ -2465,12 +2465,12 @@
 			"externalReferences": []
 		},
 		{
-			"bom-ref": "@hikidashi/core@0.3.1",
+			"bom-ref": "@hikidashi/core@0.4.0",
 			"type": "library",
 			"name": "core",
-			"version": "0.3.1",
+			"version": "0.4.0",
 			"scope": "required",
-			"purl": "pkg:npm/%40hikidashi/core@0.3.1",
+			"purl": "pkg:npm/%40hikidashi/core@0.4.0",
 			"properties": [
 				{
 					"name": "cdx:npm:package:private",
@@ -2480,12 +2480,12 @@
 			"externalReferences": []
 		},
 		{
-			"bom-ref": "@hikidashi/server@0.3.1",
+			"bom-ref": "@hikidashi/server@0.4.0",
 			"type": "library",
 			"name": "server",
-			"version": "0.3.1",
+			"version": "0.4.0",
 			"scope": "required",
-			"purl": "pkg:npm/%40hikidashi/server@0.3.1",
+			"purl": "pkg:npm/%40hikidashi/server@0.4.0",
 			"properties": [
 				{
 					"name": "cdx:npm:package:private",
@@ -15779,15 +15779,15 @@
 			"dependsOn": []
 		},
 		{
-			"ref": "@hikidashi/cli@0.3.1",
+			"ref": "@hikidashi/cli@0.4.0",
 			"dependsOn": [
-				"@hikidashi/core@0.3.1",
-				"@hikidashi/server@0.3.1",
+				"@hikidashi/core@0.4.0",
+				"@hikidashi/server@0.4.0",
 				"@modelcontextprotocol/server@2.6.0"
 			]
 		},
 		{
-			"ref": "@hikidashi/core@0.3.1",
+			"ref": "@hikidashi/core@0.4.0",
 			"dependsOn": [
 				"@modelcontextprotocol/server@2.6.0",
 				"diff@9.0.0",
@@ -15803,7 +15803,7 @@
 			]
 		},
 		{
-			"ref": "@hikidashi/server@0.3.1",
+			"ref": "@hikidashi/server@0.4.0",
 			"dependsOn": [
 				"@codemirror/commands@6.11.2",
 				"@codemirror/lang-markdown@6.5.3",
@@ -15811,7 +15811,7 @@
 				"@codemirror/language-data@6.5.2",
 				"@codemirror/state@6.7.6",
 				"@codemirror/view@6.44.4",
-				"@hikidashi/core@0.3.1",
+				"@hikidashi/core@0.4.0",
 				"@hono/node-server@2.1.13",
 				"@hono/zod-validator@0.9.2",
 				"@lezer/common@1.5.7",
@@ -17184,11 +17184,11 @@
 			]
 		},
 		{
-			"ref": "hikidashi-workspace@0.3.1",
+			"ref": "hikidashi-workspace@0.4.0",
 			"dependsOn": [
-				"@hikidashi/cli@0.3.1",
-				"@hikidashi/core@0.3.1",
-				"@hikidashi/server@0.3.1",
+				"@hikidashi/cli@0.4.0",
+				"@hikidashi/core@0.4.0",
+				"@hikidashi/server@0.4.0",
 				"@modelcontextprotocol/client@2.6.0",
 				"@types/node@24.19.5",
 				"playwright-core@1.66.1",
