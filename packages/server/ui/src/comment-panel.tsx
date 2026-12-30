@@ -12,7 +12,7 @@ type Tab = "open" | "closed";
 
 type Step = ((by: 1 | -1) => void) | undefined;
 
-/** Buttons that toggle the list and move to the previous or next item */
+/** Buttons that toggle the list and move to the next or previous item */
 export const CommentButton = ({
 	count,
 	open,
@@ -55,8 +55,8 @@ export const CommentButton = ({
 				</svg>
 				{!open && `${t("未処理", "Pending")} ${count}`}
 			</button>
-			{onStep && arrow(-1, t("前の項目へ", "Previous item"), "M2 6.5 5 3.5 8 6.5")}
 			{onStep && arrow(1, t("次の項目へ", "Next item"), "M2 3.5 5 6.5 8 3.5")}
+			{onStep && arrow(-1, t("前の項目へ", "Previous item"), "M2 6.5 5 3.5 8 6.5")}
 		</div>
 	);
 };
@@ -102,6 +102,25 @@ export function CommentPanel({
 		...context,
 		isInText: (proposal) => proposal.reason !== "" && context.isInText(proposal),
 	};
+	const latestActive = useRef(active);
+	useEffect(() => {
+		latestActive.current = active;
+	}, [active]);
+	/** Moves on to the next item once a comment is marked as done, and from the last to the first */
+	const contextOf = (note: Note): NoteContext =>
+		note.kind !== "comment"
+			? listContext
+			: {
+					...listContext,
+					onDone: (...done) => {
+						context.onDone(...done);
+						const at = open.findIndex((o) => o.note.id === note.id);
+						const next = open[(at + 1) % open.length]?.note.id;
+						// The user may have selected something else in the meantime
+						if (latestActive.current === note.id && next !== undefined && next !== note.id)
+							onSelect(next);
+					},
+				};
 	const tabs: Array<[Tab, string]> = [
 		["open", `${t("未処理", "Pending")} ${open.length}`],
 		["closed", `${t("済み", "Done")} ${closed.length}`],
@@ -166,7 +185,7 @@ export function CommentPanel({
 										{isActive ? (
 											<div className="px-4 py-3">
 												<Quote {...item} />
-												<NoteBody note={item.note} context={listContext} />
+												<NoteBody note={item.note} context={contextOf(item.note)} />
 											</div>
 										) : (
 											<Summary

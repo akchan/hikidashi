@@ -2447,6 +2447,36 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		}
 	});
 
+	test("一覧でコメントを済みにすると、次の項目を選ぶ", async () => {
+		const { id, url } = await create("next.html", `<h1>題</h1>${LONG}`);
+		for (const quote of ["段落2の文", "段落30の文", "段落50の文"])
+			await api(`/api/documents/${id}/comments`, {
+				body: `${quote}への指摘`,
+				anchor: { quote, prefix: "", suffix: "" },
+			});
+		const page = await open(url);
+		const frame = await frameWith(page, "h1");
+		await page.getByRole("button", { name: "未処理 3" }).click();
+		const panel = page.getByLabel("コメントと提案の一覧");
+		const [next, previous] = await Promise.all(
+			["次の項目へ", "前の項目へ"].map((name) => panel.getByRole("button", { name }).boundingBox()),
+		);
+		assert.ok(next && previous && next.x < previous.x);
+		const selected = panel.locator("[data-note]").filter({ has: page.getByLabel("返信を書く") });
+		const finish = panel.getByRole("button", { name: "済みにする" });
+		await panel.getByRole("button", { name: /段落30の文への指摘/ }).click();
+		await finish.click();
+		await selected.getByText("段落50の文への指摘").waitFor();
+		await panel.getByRole("tab", { name: "未処理 2" }).waitFor();
+		await until(() => frame.evaluate(() => scrollY > 300), "次の項目の箇所への移動");
+		// After the last item comes the first
+		await finish.click();
+		await selected.getByText("段落2の文への指摘").waitFor();
+		await panel.getByRole("tab", { name: "未処理 1" }).waitFor();
+		await finish.click();
+		await panel.getByRole("tab", { name: "未処理 0" }).waitFor();
+	});
+
 	test("右上のボタンでコメントの一覧を開き、本文と行き来できる", async () => {
 		const { id, url } = await create("p.html", `<h1>題</h1>${LONG}`);
 		const at = (quote: string) => ({ quote, prefix: "", suffix: "" });
