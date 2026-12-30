@@ -98,6 +98,7 @@ const jsonLd = {
 const metaTags = [
 	`<title>${escapeHtml(pageTitle)}</title>`,
 	description ? `<meta name="description" content="${escapeHtml(description)}">` : "",
+	`<meta name="google-site-verification" content="xHl5Gh-ERHyOW8FWyvysTArJmlQTB62cC3muAp6rTAo">`,
 	siteUrl ? `<link rel="canonical" href="${escapeHtml(siteUrl)}">` : "",
 	`<meta property="og:type" content="website">`,
 	`<meta property="og:title" content="${escapeHtml(title)}">`,
