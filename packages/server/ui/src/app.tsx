@@ -46,6 +46,17 @@ export function App() {
 		window.addEventListener("keydown", onKey, true);
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, []);
+	useEffect(() => {
+		// The browser closes an open menu on a click outside it, but not on a click in the frame of an
+		// HTML document. Such a click moves the focus to the frame
+		const onBlur = (): void => {
+			if (!(document.activeElement instanceof HTMLIFrameElement)) return;
+			for (const menu of document.querySelectorAll<HTMLElement>('[popover="auto"]:popover-open'))
+				menu.hidePopover();
+		};
+		window.addEventListener("blur", onBlur);
+		return () => window.removeEventListener("blur", onBlur);
+	}, []);
 	const isLatest = route.version === undefined;
 	// Documents with unsaved edits stay mounted and are only hidden from view
 	const open = [...new Set([...dirty.keys(), ...(route.id && isLatest ? [route.id] : [])])];

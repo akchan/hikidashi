@@ -1871,6 +1871,32 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.close();
 	});
 
+	test("文書の操作のメニューは、本文や一覧など、メニューの外をクリックすると閉じる", async () => {
+		const html = await create("menu.html", "<h1>閉じる文書</h1><p>本文。</p>");
+		const markdown = await create("menu.md", "# 閉じる原稿\n\n本文。\n");
+		for (const [url, title] of [
+			[html.url, "閉じる文書"],
+			[markdown.url, "閉じる原稿"],
+		] as const) {
+			const page = await open(url);
+			if (url === html.url) await frameWith(page, "h1");
+			const archive = page.getByRole("button", { name: "アーカイブする" });
+			for (const [x, y] of [
+				[900, 500],
+				[60, 28],
+			] as const) {
+				// The menu also closes when another test changes the order of the list
+				await until(async () => {
+					await page.getByRole("button", { name: `${title}の操作` }).click();
+					return archive.isVisible();
+				}, "メニュー");
+				await page.mouse.click(x, y);
+				await archive.waitFor({ state: "hidden" });
+			}
+			await page.close();
+		}
+	});
+
 	test("スクロールバーは画面の右端にあり、枠の中と同じ位置に動く", async () => {
 		const { id, url } = await create("s.html", `<h1>題</h1>${LONG}`);
 		await api(`/api/documents/${id}/comments`, {
