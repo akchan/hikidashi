@@ -3,7 +3,7 @@ import { EditorView, WidgetType } from "@codemirror/view";
 import { commonEnds, isSplit } from "@hikidashi/core";
 import katex from "katex";
 import { BOLD_KEY } from "../bold-key.ts";
-import { t } from "../i18n.ts";
+import { isMac, MOD_KEY, t } from "../i18n.ts";
 import { COLORS, ME } from "../people.ts";
 import { changeTable, type TableStep } from "./format.ts";
 import {
@@ -80,6 +80,17 @@ function imageElement(url: string | undefined, alt: string, ref: string): HTMLEl
 	return image;
 }
 
+/** The title shows the URL, because the text of a link can say anything */
+export const linkAttributes = (url: string): Record<string, string> => ({
+	"data-url": url,
+	title: t(
+		`${url}\n${MOD_KEY} を押しながらクリックすると新しいタブで開きます`,
+		`${url}\nHold ${MOD_KEY} and click to open in a new tab`,
+	),
+});
+const isOnLink = ({ target }: Event): boolean =>
+	target instanceof Element && target.closest("[data-url]") !== null;
+
 /**
  * Renders a range of the source into element with the markers hidden. HTML in the document is
  * treated as plain text
@@ -135,7 +146,12 @@ function renderInline(
 		} else if (!covering.some((s) => s.kind === "hide")) {
 			const piece = document.createElement("span");
 			piece.textContent = doc.sliceString(from, to);
-			for (const s of covering) if (s.kind === "style") piece.classList.add(s.class);
+			for (const s of covering) {
+				if (s.kind !== "style") continue;
+				piece.classList.add(s.class);
+				for (const [name, value] of Object.entries(s.url ? linkAttributes(s.url) : {}))
+					piece.setAttribute(name, value);
+			}
 			// Give each mark an element of its own so that overlapping marks keep their own colors
 			let outer = piece;
 			for (const mark of over.filter((m) => m.from <= from && m.to >= to)) {
@@ -603,6 +619,10 @@ export class TableWidget extends SignedWidget {
 		}
 		return wrap;
 	}
+	/** The table handles its own events, except for those that open a link */
+	override ignoreEvent(event: Event): boolean {
+		return !(["click", "contextmenu"].includes(event.type) && isOnLink(event));
+	}
 	/** Buttons above the table. They act on the cell with the caret, or on the end of the table */
 	private tools(view: EditorView, wrap: HTMLElement, columns: number): HTMLElement {
 		const bar = document.createElement("div");
@@ -735,6 +755,10 @@ export class TableWidget extends SignedWidget {
 		td.contentEditable = "plaintext-only";
 		td.spellcheck = false;
 		const isPlain = td.textContent === raw && !this.marks.some((m) => m.kind === "proposal");
+		// Entering the cell would replace the link with its source before the click opens it
+		td.addEventListener("mousedown", (event) => {
+			if ((event.ctrlKey || (isMac && event.metaKey)) && isOnLink(event)) event.preventDefault();
+		});
 		td.addEventListener("focus", () => {
 			// The row is about to move into a proposal, and text typed in it now would be left behind
 			if (this.events.isRecording(at())) return td.blur();

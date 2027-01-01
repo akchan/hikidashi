@@ -9,11 +9,11 @@ import {
 } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
-import { MOD_KEY, t } from "../i18n.ts";
 import { ME } from "../people.ts";
 import type { Local } from "./difference.ts";
 import { syntaxOf, type Range, type Span, type Syntax } from "./syntax.ts";
 import {
+	linkAttributes,
 	markOf,
 	Checkbox,
 	Deletion,
@@ -193,15 +193,7 @@ export function decorations(images: () => ImageSource, events: TableEvents) {
 		const replace = (widget: Simple | Checkbox | Picture, block = false) =>
 			Decoration.replace({ widget, block }).range(from, to);
 		if (span.kind === "style") {
-			const attributes: Record<string, string> = span.url
-				? {
-						"data-url": span.url,
-						title: t(
-							`${MOD_KEY} を押しながらクリックすると開きます`,
-							`Hold ${MOD_KEY} and click to open`,
-						),
-					}
-				: {};
+			const attributes: Record<string, string> = span.url ? linkAttributes(span.url) : {};
 			return [Decoration.mark({ class: span.class, attributes }).range(from, to)];
 		}
 		if (span.kind === "image") {

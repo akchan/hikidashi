@@ -13,7 +13,7 @@ export const LOCALE = isJapanese ? "ja-JP" : (preferred ?? "en-US");
 /** Returns the text in the language of the UI */
 export const t = (ja: string, en: string): string => (isJapanese ? ja : en);
 
-const isMac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+export const isMac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
 /** Name of the key to hold for shortcuts, and a shortcut such as ⌘S or Ctrl+S */
 export const MOD_KEY = isMac ? "⌘" : "Ctrl";
 export const shortcut = (key: string): string => (isMac ? `⌘${key}` : `Ctrl+${key}`);

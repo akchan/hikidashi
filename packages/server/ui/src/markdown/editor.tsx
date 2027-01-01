@@ -66,7 +66,7 @@ import {
 	showEdits,
 	suggestMode,
 } from "./state.ts";
-import { t } from "../i18n.ts";
+import { isMac, t } from "../i18n.ts";
 import { FormatBar, type FormatActions } from "./format-bar.tsx";
 import {
 	emptyTable,
@@ -179,6 +179,9 @@ const blurCell = (view: EditorView): void => {
 		if (view.contentDOM.contains(activeElement)) activeElement.blur();
 	}
 };
+/** The URL of the link that was clicked, as it is written in the document */
+const urlAt = ({ target }: MouseEvent): string | undefined =>
+	target instanceof Element ? target.closest<HTMLElement>("[data-url]")?.dataset["url"] : undefined;
 
 export default function MarkdownEditor(props: Props) {
 	const { ref, content, version, readOnly, items, active, images, suggesting, children } = props;
@@ -336,10 +339,29 @@ export default function MarkdownEditor(props: Props) {
 	const resume = useEffectEvent((): void => {
 		if (view.current) runWaiting();
 	});
+	/** Opens a link in a new tab, or explains why it cannot be opened */
+	const openTab = (text: string): void => {
+		const found = linkOf(text);
+		if (found.url) window.open(found.url, "_blank", "noopener,noreferrer");
+		else setLink(found);
+	};
+	/** On a Mac, a click with Control asks for the context menu and is not reported as a click */
+	const menuAsked = useEffectEvent((event: MouseEvent): boolean => {
+		const url = urlAt(event);
+		if (!isMac || !event.ctrlKey || url === undefined) return false;
+		event.preventDefault();
+		openTab(url);
+		return true;
+	});
 	const clicked = useEffectEvent((event: MouseEvent): boolean => {
 		const target = event.target instanceof Element ? event.target : undefined;
-		const url = target?.closest<HTMLElement>("[data-url]")?.dataset["url"];
-		if (url && (event.metaKey || event.ctrlKey || readOnly)) {
+		const url = urlAt(event);
+		if (url !== undefined && (isMac ? event.metaKey : event.ctrlKey)) {
+			openTab(url);
+			return true;
+		}
+		// A plain click is easy to make by mistake, so ask first. On a proposal, it opens the card
+		if (url !== undefined && readOnly && !target?.closest(".md-ins")) {
 			setLink(linkOf(url));
 			return true;
 		}
@@ -466,6 +488,7 @@ export default function MarkdownEditor(props: Props) {
 					EditorView.focusChangeEffect.of((_state, isFocused) => setFocus.of(isFocused)),
 					EditorView.domEventHandlers({
 						click: (event) => clicked(event),
+						contextmenu: (event) => menuAsked(event),
 						focusout: () => void setTimeout(settle),
 						[BOLD_KEY]: () => boldSelection(),
 						paste: (event) => takeImage(event.clipboardData?.files[0]),

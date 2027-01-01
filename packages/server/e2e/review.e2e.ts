@@ -1923,6 +1923,43 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.close();
 	});
 
+	test("Markdown のリンクは、⌘ か Ctrl を押しながらクリックすると新しいタブで開く", async () => {
+		const target = `${URL_}/?link`;
+		const { url } = await create(
+			"link.md",
+			`# 題\n\n[外のリンク](${target}) と [手元のリンク](other.md)\n\n| 列 |\n|---|\n| [表のリンク](${target}) |\n`,
+		);
+		const page = await open(url);
+		const link = (name: string) => page.locator("[data-url]", { hasText: name });
+		const dialog = page.getByRole("dialog");
+		const isMac = process.platform === "darwin";
+		for (const mode of ["編集", "閲覧"]) {
+			if (mode === "閲覧") await setMode(page, mode);
+			for (const key of isMac ? (["Meta", "Control"] as const) : (["Control"] as const)) {
+				for (const name of ["外のリンク", "表のリンク"]) {
+					const before = page.context().pages().length;
+					const [tab] = await Promise.all([
+						page.context().waitForEvent("page"),
+						link(name).click({ modifiers: [key] }),
+					]);
+					await tab.waitForURL(target);
+					assert.equal(await tab.evaluate(() => window.opener), null);
+					assert.equal(page.context().pages().length, before + 1);
+					assert.equal(await dialog.count(), 0);
+					await tab.close();
+				}
+			}
+		}
+		// Without the key, the link is opened only after asking
+		await link("外のリンク").click();
+		await dialog.getByText("文書の中のリンクを開きますか？").waitFor();
+		await dialog.getByRole("button", { name: "やめる" }).click();
+		await link("手元のリンク").click({ modifiers: ["ControlOrMeta"] });
+		await dialog.getByText("このリンクは開けません").waitFor();
+		assert.equal(page.context().pages().length, 1);
+		await page.close();
+	});
+
 	test("スクロールバーは画面の右端にあり、枠の中と同じ位置に動く", async () => {
 		const { id, url } = await create("s.html", `<h1>題</h1>${LONG}`);
 		await api(`/api/documents/${id}/comments`, {
