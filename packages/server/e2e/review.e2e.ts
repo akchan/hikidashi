@@ -1897,6 +1897,32 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		}
 	});
 
+	test("左の一覧は、幅を最小にしても左右にスクロールしない", async () => {
+		const { url } = await create("wide.html", "<h1>広い一覧</h1>");
+		const unread = await create("unread.html", `<h1>${"長い題".repeat(30)}</h1>`);
+		await api(`/api/documents/${unread.id}/comments`, { body: "未読のコメント" });
+		const page = await open(url);
+		await page.getByRole("link", { name: /長い題.*未読/ }).waitFor();
+		const handle = page.getByRole("separator", { name: "左の欄の幅" });
+		for (let i = 0; i < 3; i++) await handle.press("ArrowLeft");
+		assert.equal(await handle.getAttribute("aria-valuenow"), "160");
+		const list = page.getByRole("navigation", { name: "文書" });
+		const box = await list.boundingBox();
+		assert.ok(box);
+		await page.mouse.move(box.x + 60, box.y + 60);
+		await page.mouse.wheel(200, 0);
+		await sleep(300);
+		assert.deepEqual(
+			await list.evaluate((e) => ({
+				left: e.scrollLeft,
+				overflow: getComputedStyle(e).overflowX,
+				extra: e.scrollWidth - e.clientWidth,
+			})),
+			{ left: 0, overflow: "hidden", extra: 0 },
+		);
+		await page.close();
+	});
+
 	test("スクロールバーは画面の右端にあり、枠の中と同じ位置に動く", async () => {
 		const { id, url } = await create("s.html", `<h1>題</h1>${LONG}`);
 		await api(`/api/documents/${id}/comments`, {

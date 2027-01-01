@@ -197,6 +197,17 @@
 	background: var(--header);
 }
 
+/*
+ * A title that is too long fades out, because an ellipsis looks like the "…" button next to it. Only
+ * a title that does not fit reaches the padding, so the others do not fade
+ */
+.title-fade {
+	overflow: hidden;
+	white-space: nowrap;
+	padding-right: 1.5rem;
+	mask-image: linear-gradient(to right, black calc(100% - 1.5rem), transparent);
+}
+
 /* A row that leaves the list on the left. It fades first, and then the rows below move up */
 .leaving {
 	animation: leave 0.45s ease-in-out forwards;

@@ -112,7 +112,10 @@ export function Sidebar({
 						<SidebarButton open />
 					</div>
 				</header>
-				<nav className="min-h-0 flex-1 overflow-y-auto pb-4" aria-label={t("文書", "Documents")}>
+				<nav
+					className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-4"
+					aria-label={t("文書", "Documents")}
+				>
 					{showArchived && (
 						<h2 className="px-4 pb-3 text-[0.8125rem] font-semibold">
 							{t("アーカイブ", "Archive")}
@@ -364,7 +367,8 @@ function DocumentTab({
 					className={`size-1.5 shrink-0 -translate-y-0.5 rounded-full ${d.unread > 0 ? "bg-base-content" : ""}`}
 				/>
 				<span
-					className={`truncate text-[0.8125rem] leading-snug ${active || d.unread > 0 ? "font-semibold" : ""}`}
+					// Relative, so that the hidden text at the end of a long title is clipped along with it
+					className={`title-fade relative text-[0.8125rem] leading-snug ${active || d.unread > 0 ? "font-semibold" : ""}`}
 				>
 					{titleOf(d)}
 					{d.unread > 0 && <span className="sr-only">{t("（未読）", " (unread)")}</span>}
