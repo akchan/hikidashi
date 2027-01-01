@@ -1837,6 +1837,40 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 		await page.close();
 	});
 
+	test("左の一覧のグループと並び順を選べ、次に開いたときも残る", async () => {
+		const first = await create("sort-b.html", "<h1>並び10</h1>");
+		await create("sort-a.html", "<h1>並び2</h1>");
+		await writeFile(first.file, "<h1>並び10</h1><p>更新</p>");
+		assert.equal((await cli("push", first.file)).code, 0);
+		const page = await open(first.url);
+		const list = page.getByLabel("文書の一覧");
+		const shows = (...expected: string[]) =>
+			until(
+				async () => {
+					const titles = await list.getByRole("link", { name: /^並び/ }).allTextContents();
+					return expected.every((title, i) => titles[i]?.startsWith(title));
+				},
+				`一覧が ${expected.join("、")} の順になること`,
+			);
+		await shows("並び10", "並び2");
+		await list.getByRole("heading", { name: "ブラウザで作成" }).waitFor();
+		await list.getByRole("button", { name: "一覧の並べ替え" }).click();
+		await list.getByRole("radio", { name: "作成日時" }).check();
+		await shows("並び2", "並び10");
+		await list.getByRole("radio", { name: "更新日時" }).check();
+		await shows("並び10", "並び2");
+		// The menu stays open, so that both settings can be changed at once
+		await list.getByRole("radio", { name: "名前" }).check();
+		await list.getByRole("radio", { name: "なし" }).check();
+		await shows("並び2", "並び10");
+		await page.reload();
+		await list.getByRole("heading", { name: "すべての文書" }).waitFor();
+		assert.equal(await list.getByRole("heading", { level: 2 }).count(), 1);
+		await list.getByRole("button", { name: "新しい文書" }).waitFor();
+		await shows("並び2", "並び10");
+		await page.close();
+	});
+
 	test("スクロールバーは画面の右端にあり、枠の中と同じ位置に動く", async () => {
 		const { id, url } = await create("s.html", `<h1>題</h1>${LONG}`);
 		await api(`/api/documents/${id}/comments`, {

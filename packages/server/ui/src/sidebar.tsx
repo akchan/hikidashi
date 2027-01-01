@@ -4,10 +4,20 @@ import { useId, useRef, useState, type MouseEvent, type ReactNode } from "react"
 import { send, useAction } from "./api.ts";
 import { LOCALE, shortcut, t, titleOf } from "./i18n.ts";
 import { lookStyle, type Look } from "./look.ts";
+import {
+	arrange,
+	GROUPS,
+	ORDERS,
+	toGrouping,
+	toOrder,
+	type Grouping,
+	type Order,
+} from "./order.ts";
 import { ErrorNote, Modal, Time } from "./parts.tsx";
 import { ResizeHandle, useWidth } from "./resize.tsx";
 import { navigate, routePath } from "./route.ts";
-import { toggleSidebar, useSide } from "./stored.ts";
+import { toggleSidebar, useSide, useStored } from "./stored.ts";
+import { Dropdown } from "./tools.tsx";
 
 const WARN_BEFORE = 7 * 24 * 60 * 60 * 1000;
 const dateOnly = new Intl.DateTimeFormat(LOCALE, {
@@ -33,6 +43,9 @@ export function Sidebar({
 }) {
 	const isOpen = useSide() === "documents";
 	const pane = useWidth("sidebar-width", 200, 160, 480);
+	const [storedGrouping, setGrouping] = useStored("hikidashi:list-group");
+	const [storedOrder, setOrder] = useStored("hikidashi:list-order");
+	const [grouping, order] = [toGrouping(storedGrouping), toOrder(storedOrder)];
 	const [showArchived, setShowArchived] = useState(false);
 	const create = useAction(async () => {
 		const { id } = z.object({ id: z.string() }).parse(await send("POST", "/api/documents"));
@@ -61,15 +74,18 @@ export function Sidebar({
 	};
 	const isLeaving = (d: DocumentSummary): boolean =>
 		d.archived !== showArchived && leaving.has(d.id);
-	const isWholeLeaving = (items: DocumentSummary[]): boolean =>
-		items.length > 0 && items.every(isLeaving) && hostOf(items[0] as DocumentSummary) !== "";
+	const isWholeLeaving = (host: string, items: DocumentSummary[]): boolean =>
+		host !== "" && items.every(isLeaving);
 	const forget = (gone: DocumentSummary[]): void =>
 		setLeaving((old) => new Set([...old].filter((id) => !gone.some((d) => d.id === id))));
 	const visible = documents.filter((d) => d.archived === showArchived || isLeaving(d));
-	// Documents written in the browser come first. The order of the others does not depend on updates
-	const groups = Map.groupBy(visible, hostOf);
-	if (!showArchived && !groups.has("")) groups.set("", []);
-	const hosts = [...groups].sort(([a], [b]) => a.localeCompare(b, LOCALE, { numeric: true }));
+	const groups = arrange(visible, grouping, order);
+	// The button for a new document is in the first group, so show that even if it is empty
+	if (!showArchived && groups[0]?.[0] !== "") groups.unshift(["", []]);
+	const unnamed =
+		grouping === "host"
+			? t("ブラウザで作成", "Created in the browser")
+			: t("すべての文書", "All documents");
 	return (
 		<>
 			{!isOpen && (
@@ -85,8 +101,16 @@ export function Sidebar({
 			>
 				<ResizeHandle label={t("左の欄の幅", "Width of the left panel")} pane={pane} />
 				<header className="flex h-14 shrink-0 items-center justify-between gap-2 px-4">
-					<h1 className="text-[0.9375rem] font-bold tracking-tight">hikidashi</h1>
-					<SidebarButton open />
+					<h1 className="truncate text-[0.9375rem] font-bold tracking-tight">hikidashi</h1>
+					<div className="flex shrink-0 items-center gap-1">
+						<OrderMenu
+							grouping={grouping}
+							order={order}
+							onGrouping={setGrouping}
+							onOrder={setOrder}
+						/>
+						<SidebarButton open />
+					</div>
 				</header>
 				<nav className="min-h-0 flex-1 overflow-y-auto pb-4" aria-label={t("文書", "Documents")}>
 					{showArchived && (
@@ -94,12 +118,12 @@ export function Sidebar({
 							{t("アーカイブ", "Archive")}
 						</h2>
 					)}
-					{hosts.map(([host, items]) => (
-						<Leaving key={host} active={isWholeLeaving(items)} onGone={() => forget(items)}>
+					{groups.map(([host, items]) => (
+						<Leaving key={host} active={isWholeLeaving(host, items)} onGone={() => forget(items)}>
 							<section className="pb-4">
 								<div className="flex items-center justify-between gap-2 pr-2 pb-1.5 pl-4">
 									<h2 className="truncate text-xs text-base-content/60" title={host}>
-										{host || t("ブラウザで作成", "Created in the browser")}
+										{host || unnamed}
 									</h2>
 									{host === "" && !showArchived && (
 										<button
@@ -130,7 +154,7 @@ export function Sidebar({
 									{items.map((document) => (
 										<li key={document.id}>
 											<Leaving
-												active={isLeaving(document) && !isWholeLeaving(items)}
+												active={isLeaving(document) && !isWholeLeaving(host, items)}
 												onGone={() => forget([document])}
 											>
 												<div className="group relative">
@@ -139,6 +163,7 @@ export function Sidebar({
 														active={document.id === current}
 														look={document.id === current ? look : undefined}
 														failed={failed.has(document.id)}
+														at={order === "created" ? document.createdAt : document.updatedAt}
 													/>
 													<DocumentMenu
 														document={document}
@@ -172,8 +197,97 @@ export function Sidebar({
 	);
 }
 
-/** A document pushed to /mcp has the name of its sender, such as codex@server1, as its source */
-const hostOf = (d: DocumentSummary): string => d.sourceHost.replace(/^.*@/, "");
+const GROUP_NAMES: Record<Grouping, string> = {
+	host: t("ホスト", "Host"),
+	none: t("なし", "None"),
+};
+const ORDER_NAMES: Record<Order, string> = {
+	updated: t("更新日時", "Updated"),
+	created: t("作成日時", "Created"),
+	name: t("名前", "Name"),
+};
+
+/** Button that opens the choices for grouping and sorting the list */
+const OrderMenu = (props: {
+	grouping: Grouping;
+	order: Order;
+	onGrouping: (value: Grouping) => void;
+	onOrder: (value: Order) => void;
+}) => (
+	<Dropdown
+		label={t("一覧の並べ替え", "Sort the list")}
+		align="left"
+		content={
+			<svg
+				viewBox="0 0 16 16"
+				className="size-4 fill-none stroke-current text-base-content/60"
+				aria-hidden="true"
+			>
+				<path
+					d="M4.5 3v10M2.5 11l2 2 2-2M8.5 4h5M8.5 8h3.5M8.5 12h2"
+					strokeWidth="1.3"
+					strokeLinecap="round"
+					strokeLinejoin="round"
+				/>
+			</svg>
+		}
+	>
+		{() => (
+			<div className="flex w-40 flex-col gap-2 p-2">
+				<Choices
+					title={t("グループ", "Group")}
+					choices={GROUPS}
+					names={GROUP_NAMES}
+					value={props.grouping}
+					onChange={props.onGrouping}
+				/>
+				<Choices
+					title={t("並び順", "Order")}
+					choices={ORDERS}
+					names={ORDER_NAMES}
+					value={props.order}
+					onChange={props.onOrder}
+				/>
+			</div>
+		)}
+	</Dropdown>
+);
+
+function Choices<T extends string>({
+	title,
+	choices,
+	names,
+	value,
+	onChange,
+}: {
+	title: string;
+	choices: readonly T[];
+	names: Record<T, string>;
+	value: T;
+	onChange: (value: T) => void;
+}) {
+	const name = useId();
+	return (
+		<fieldset>
+			<legend className="px-2 pb-1 text-base-content/60">{title}</legend>
+			{choices.map((choice) => (
+				<label
+					key={choice}
+					className="flex cursor-pointer items-center gap-2 rounded-field px-2 py-1.5 text-[0.8125rem] hover:bg-base-200"
+				>
+					<input
+						type="radio"
+						name={name}
+						className="radio radio-xs"
+						checked={choice === value}
+						onChange={() => onChange(choice)}
+					/>
+					{names[choice]}
+				</label>
+			))}
+		</fieldset>
+	);
+}
 
 /** While active, fades its content out, closes the gap it leaves, and then calls onGone */
 const Leaving = ({
@@ -217,11 +331,14 @@ function DocumentTab({
 	active,
 	look,
 	failed,
+	at,
 }: {
 	document: DocumentSummary;
 	active: boolean;
 	look: Look | undefined;
 	failed: boolean;
+	/** The time to show, which is the one the list is sorted by */
+	at: number;
 }) {
 	const path = routePath(d.id);
 	const open = (event: MouseEvent): void => {
@@ -257,7 +374,7 @@ function DocumentTab({
 				{failed ? (
 					<span className="text-accent">{t("保存できていません", "Not saved")}</span>
 				) : (
-					<Time at={d.updatedAt} />
+					<Time at={at} />
 				)}
 			</span>
 			<Expiry document={d} />
