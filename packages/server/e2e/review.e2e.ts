@@ -1950,6 +1950,20 @@ setInterval(() => document.querySelectorAll("ins[data-hk-p]").forEach((e) => { e
 				}
 			}
 		}
+		// The pointer turns into a hand while the key is held, even if the pointer does not move
+		await setMode(page, "編集");
+		for (const name of ["外のリンク", "表のリンク"]) {
+			const cursor = () => link(name).evaluate((e) => getComputedStyle(e).cursor);
+			await link(name).hover();
+			assert.notEqual(await cursor(), "pointer");
+			for (const key of isMac ? ["Meta", "Control"] : ["Control"]) {
+				await page.keyboard.down(key);
+				assert.equal(await cursor(), "pointer");
+				await page.keyboard.up(key);
+				assert.notEqual(await cursor(), "pointer");
+			}
+		}
+		await setMode(page, "閲覧");
 		// Without the key, the link is opened only after asking
 		await link("外のリンク").click();
 		await dialog.getByText("文書の中のリンクを開きますか？").waitFor();

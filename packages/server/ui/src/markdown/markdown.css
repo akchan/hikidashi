@@ -91,6 +91,9 @@
 	text-decoration-color: var(--faint);
 	text-underline-offset: 0.2em;
 }
+[data-link-key] [data-url] {
+	cursor: pointer;
+}
 .md-note {
 	vertical-align: super;
 	font-size: 0.75em;

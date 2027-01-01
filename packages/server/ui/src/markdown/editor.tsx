@@ -81,6 +81,7 @@ import {
 import { codeColors, language, type Range } from "./syntax.ts";
 import type { Syntax } from "./syntax.ts";
 import {
+	holdsLinkKey,
 	activeCell,
 	followCell,
 	resumeCell,
@@ -545,6 +546,22 @@ export default function MarkdownEditor(props: Props) {
 		};
 		// The effect below applies content updates as diffs, so do not recreate the editor
 		// oxlint-disable-next-line react-hooks/exhaustive-deps
+	}, []);
+	// Show a hand over links while the key that opens them is held
+	useEffect(() => {
+		const show = (on: boolean): void => void host.current?.toggleAttribute("data-link-key", on);
+		// The key can also be pressed or released while another window has the focus, so check it
+		// whenever the pointer moves as well
+		const onInput = (event: KeyboardEvent | MouseEvent): void => show(holdsLinkKey(event));
+		const onBlur = (): void => show(false);
+		const inputs = ["keydown", "keyup", "mousemove"] as const;
+		// Table cells stop key events from propagating, so capture them early
+		for (const type of inputs) window.addEventListener(type, onInput, true);
+		window.addEventListener("blur", onBlur);
+		return () => {
+			for (const type of inputs) window.removeEventListener(type, onInput, true);
+			window.removeEventListener("blur", onBlur);
+		};
 	}, []);
 	useEffect(() => {
 		view.current?.dispatch({ effects: lock.reconfigure(locked(readOnly, suggesting, hasMarks)) });

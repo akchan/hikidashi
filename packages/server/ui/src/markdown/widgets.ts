@@ -88,6 +88,9 @@ export const linkAttributes = (url: string): Record<string, string> => ({
 		`${url}\nHold ${MOD_KEY} and click to open in a new tab`,
 	),
 });
+/** Whether a key is held that makes a click open a link */
+export const holdsLinkKey = (event: MouseEvent | KeyboardEvent): boolean =>
+	event.ctrlKey || (isMac && event.metaKey);
 const isOnLink = ({ target }: Event): boolean =>
 	target instanceof Element && target.closest("[data-url]") !== null;
 
@@ -757,7 +760,7 @@ export class TableWidget extends SignedWidget {
 		const isPlain = td.textContent === raw && !this.marks.some((m) => m.kind === "proposal");
 		// Entering the cell would replace the link with its source before the click opens it
 		td.addEventListener("mousedown", (event) => {
-			if ((event.ctrlKey || (isMac && event.metaKey)) && isOnLink(event)) event.preventDefault();
+			if (holdsLinkKey(event) && isOnLink(event)) event.preventDefault();
 		});
 		td.addEventListener("focus", () => {
 			// The row is about to move into a proposal, and text typed in it now would be left behind
